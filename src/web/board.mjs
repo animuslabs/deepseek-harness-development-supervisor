@@ -4,6 +4,7 @@ import { isAbsolute, join } from 'node:path';
 import { nextTask } from '../domain/tasks.mjs';
 
 export const taskId = /^[a-z][a-z0-9-]{0,31}$/;
+export const roles = Object.freeze(['controller','developer','reviewer','verifier']);
 export class BoardRejection extends Error {}
 const rejected = message => { throw new BoardRejection(message); };
 
@@ -23,6 +24,11 @@ export class Board {
         CREATE TABLE IF NOT EXISTS manual_board (
           workspace TEXT PRIMARY KEY NOT NULL,
           tasks TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS workspace_routes (
+          workspace TEXT NOT NULL, role TEXT NOT NULL,
+          provider TEXT NOT NULL, model TEXT NOT NULL,
+          PRIMARY KEY(workspace,role)
         );`);
     } catch (error) { this.#db.close(); throw error; }
   }
@@ -50,7 +56,7 @@ export class Board {
     return this.#change(workspace,tasks=>{
       if (tasks.length>=100) rejected('This workspace already has 100 tasks.');
       if (tasks.some(task=>task.id===id)) rejected('That task ID already exists here.');
-      if (dependencies.length>10 || new Set(dependencies).size!==dependencies.length ||
+      if (!Array.isArray(dependencies) || dependencies.length>10 || new Set(dependencies).size!==dependencies.length ||
           dependencies.some(dep=>!tasks.some(task=>task.id===dep))) rejected('Use up to 10 distinct existing dependency IDs.');
       tasks.push({id,title:title.trim(),dependencies,status:'pending'});
       return `Added ${id}.`;
@@ -65,6 +71,27 @@ export class Board {
       task.status='done';
       return `Marked ${id} done manually. No verification ran.`;
     });
+  }
+  reopen(workspace,id) {
+    return this.#change(workspace,tasks=>{
+      const task=tasks.find(task=>task.id===id);
+      if (!task) rejected('That task does not exist in this workspace.');
+      if (tasks.some(row=>row.status==='done'&&row.dependencies.includes(id))) {
+        rejected('Reopen completed dependent tasks first.');
+      }
+      task.status='pending';
+      return `Reopened ${id}.`;
+    });
+  }
+  preferences(workspace) {
+    return Object.fromEntries(this.#db.prepare('SELECT role,provider,model FROM workspace_routes WHERE workspace = ? ORDER BY role')
+      .all(workspace).map(({role,provider,model})=>[role,{provider,model}]));
+  }
+  saveRoute(workspace,role,route) {
+    if (!roles.includes(role)) rejected('Unknown Supervisor role.');
+    if (route===null) this.#db.prepare('DELETE FROM workspace_routes WHERE workspace = ? AND role = ?').run(workspace,role);
+    else this.#db.prepare(`INSERT INTO workspace_routes(workspace,role,provider,model) VALUES (?,?,?,?)
+      ON CONFLICT(workspace,role) DO UPDATE SET provider=excluded.provider,model=excluded.model`).run(workspace,role,route.provider,route.model);
   }
   close() { this.#db.close(); }
 }

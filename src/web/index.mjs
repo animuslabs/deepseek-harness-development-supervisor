@@ -2,6 +2,8 @@ import { realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { Board, BoardRejection, boardText, taskId } from './board.mjs';
 
+import { apiPath, createSupervisorApi } from './api.mjs';
+
 export const inject=['commands','workspaceRegistry'];
 const usage='Usage: /supervisor [list | add <id> [after:<id>,<id>] <title> | done <id>]';
 const result=(kind,text)=>({kind,text});
@@ -41,6 +43,15 @@ export function handler(registry,board,{agent,rawInput='',signal}) {
 export function apply(ctx,config) {
   const board=new Board(config?.stateDir);
   ctx.effect(()=>()=>board.close());
+  ctx.inject(['connection','modelController'], scope=>{
+    scope.connection.fetch.register({
+      path:apiPath, methods:['GET','POST'], requestBody:'streaming',
+      fetch:createSupervisorApi({
+        board,registry:scope.workspaceRegistry,catalog:()=>scope.modelController.catalog(),
+        activity:sessionId=>scope.waterfall('workspace/session-activity',{sessionId},()=>Promise.resolve([])),
+      }),
+    });
+  });
   ctx.commands.register({
     definitionId:'deepseek-harness-development-supervisor/manual',
     name:'supervisor',

@@ -14,7 +14,7 @@ W0 partial evidence: macOS arm64, Harness 0.3.0-rc.2. Success in a disposable ho
 | Codex subscription integration | Unverified | Pending W0 |
 | Claude Code subscription integration | Unverified | Pending W0 |
 | Independent verification | Partial | Prototype tests executed on macOS and Linux; candidate isolation and authenticated receipts unverified. |
-| Native UI extensions | Unverified | Pending W0 |
+| Native UI extensions | Partial | Native Web sidebar/owner API and browser smoke in a disposable Web profile; Electron and reverse-proxy installs not qualified. |
 | Background scheduling | Unverified | Pending W0 |
 | Persistence and SQLite compatibility | Partial | Prototype SQLite passed local tests; native ACP persistence independently exercised. Full Supervisor integration unverified. |
 

@@ -1,0 +1,127 @@
+import { BoardRejection, roles, taskId } from './board.mjs';
+import { nextTask } from '../domain/tasks.mjs';
+
+export const apiPath='/api/development-supervisor';
+const maxBody=4096;
+const known=(value,keys)=>value!==null && typeof value==='object' && !Array.isArray(value) &&
+  Object.keys(value).length===keys.length && keys.every(key=>Object.hasOwn(value,key));
+const validId=value=>typeof value==='string' && value.length>0 && value.length<=256 && !/[\x00-\x1f\x7f]/.test(value);
+const sameRoute=(a,b)=>a?.provider===b?.provider && a?.model===b?.model;
+const json=(value,status=200)=>Response.json(value,{status,headers:{
+  'cache-control':'no-store','x-content-type-options':'nosniff',
+}});
+const fail=(status,error)=>json({error},status);
+
+function project(board,id) {
+  const tasks=board.read(id);
+  const completed=new Set(tasks.filter(t=>t.status==='done').map(t=>t.id));
+  const next=nextTask(tasks.map(t=>({...t,status:t.status==='done'?'accepted':'pending'})))??null;
+  return {mode:'manual', workspace:id, next, routes:board.preferences(id),
+    tasks:tasks.map(({id,title,dependencies,status})=>({id,title,dependencies,state:
+      status==='done'?'done-manual':dependencies.every(d=>completed.has(d))?'ready':'blocked'}))};
+}
+
+async function parseBody(request) {
+  if (request.headers.get('content-type')?.split(';')[0]!=='application/json') return {status:415};
+  if (Number(request.headers.get('content-length'))>maxBody) return {status:413};
+  const reader=request.body?.getReader();
+  if (!reader) return {status:400};
+  let length=0;
+  const decoder=new TextDecoder('utf-8',{fatal:true});
+  let text='';
+  try {
+    while (true) {
+      const item=await reader.read();
+      if (item.done) break;
+      length+=item.value.length;
+      if (length>maxBody) { void reader.cancel().catch(()=>{}); return {status:413}; }
+      text+=decoder.decode(item.value,{stream:true});
+    }
+    return {value:JSON.parse(text+decoder.decode())};
+  } catch { return {status:400}; }
+  finally { reader.releaseLock(); }
+}
+
+function publicCatalog(native) {
+  const groups=(native.groups??[]).filter(g=>validId(g.id)).map(g=>({
+    id:g.id, name:String(g.name??g.id).slice(0,160),
+    models:(g.models??[]).filter(m=>validId(m.id)).map(m=>({id:m.id,name:String(m.name??m.id).slice(0,160)})),
+  })).filter(group=>group.models.length);
+  return {groups,unavailableProviders:native.failures?.length??0};
+}
+
+// Mounted only through Harness's owner-only /api Fetch registry, never as a public web resource.
+export function createSupervisorApi({board,registry,catalog,activity}) {
+  const record=id=>{
+    if (!validId(id)) return null;
+    const matches=registry.list().filter(row=>row.id===id);
+    return matches.length===1 ? matches[0] : null;
+  };
+  const workspace=id=>record(id)!==null;
+  return async request=>{
+    const url=new URL(request.url);
+    const site=request.headers.get('sec-fetch-site');
+    if (request.headers.get('x-dsh-supervisor')!=='1' || (site!==null&&site!=='same-origin')) {
+      return fail(403,'Open Supervisor inside Harness Web.');
+    }
+    try {
+      if (request.method==='GET'){
+        const keys=[...url.searchParams.keys()];
+        if (!keys.length) return json({workspaces:registry.list().map(row=>({id:row.id,title:row.title}))});
+        if (keys.length===1 && url.searchParams.get('catalog')==='1') return json(publicCatalog(await catalog()));
+        if (keys.length===2 && keys.includes('workspace') && url.searchParams.get('activity')==='1'){
+          const row=record(url.searchParams.get('workspace'));
+          if (!row) return fail(404,'This Harness workspace is not registered.');
+          const sessionIds=[...new Set(row.sessionIds??[])];
+          const scanned=sessionIds.slice(0,100);
+          const counts={turn:0,subagent:0,job:0,schedule:0};
+          // Bound concurrent status reads; do not start, resume or stop any Session.
+          for (let offset=0;offset<scanned.length;offset+=10){
+            if (request.signal.aborted) return fail(409,'Request cancelled.');
+            const states=await Promise.all(scanned.slice(offset,offset+10).map(id=>activity(id)));
+            for (const entries of states) for(const entry of entries){
+              if(Object.hasOwn(counts,entry.kind))counts[entry.kind]+=entry.items?.length??1;
+            }
+          }
+          return json({workspace:row.id,counts,scanned:scanned.length,total:sessionIds.length});
+        }
+        if (keys.length!==1 || keys[0]!=='workspace') return fail(400,'Unknown Supervisor query.');
+        const id=url.searchParams.get('workspace');
+        return workspace(id)?json(project(board,id)):fail(404,'This Harness workspace is not registered.');
+      }
+      if (request.method!=='POST' || url.search) return fail(400,'Unknown Supervisor operation.');
+      const parsed=await parseBody(request);
+      if (parsed.status) return fail(parsed.status,'Invalid or oversized Supervisor request.');
+      if (request.signal.aborted) return fail(409,'Request cancelled.');
+      const body=parsed.value;
+      if (!body || typeof body!=='object' || Array.isArray(body) || !validId(body.workspace)) {
+        return fail(400,'Select a registered Harness workspace.');
+      }
+      const id=body.workspace;
+      if (!workspace(id)) return fail(404,'This Harness workspace is not registered.');
+      let message;
+      if (body.action==='add' && known(body,['action','workspace','id','title','dependencies'])){
+        message=board.add(id,body.id,body.title,body.dependencies);
+      } else if (['done','reopen'].includes(body.action) && known(body,['action','workspace','id']) &&
+          typeof body.id==='string' && taskId.test(body.id)){
+        message=body.action==='done'?board.done(id,body.id):board.reopen(id,body.id);
+      } else if (body.action==='route' && known(body,['action','workspace','role','route']) && roles.includes(body.role)){
+        const route=body.route;
+        if (route!==null){
+          if (!known(route,['provider','model']) || !validId(route.provider) || !validId(route.model)) return fail(400,'Select a catalog model.');
+          const {groups}=publicCatalog(await catalog());
+          if (!groups.some(g=>g.models.some(m=>sameRoute(route,{provider:g.id,model:m.id})))) {
+            return fail(409,'That model is no longer available. Refresh the catalog.');
+          }
+          if (request.signal.aborted || !workspace(id)) return fail(409,'Workspace changed or request was cancelled.');
+        }
+        board.saveRoute(id,body.role,route);
+        message='Preference saved. No model was started.';
+      } else return fail(400,'Unknown Supervisor action or fields.');
+      return json({...project(board,id),message});
+    } catch (error) {
+      if (error instanceof BoardRejection) return fail(409,error.message);
+      return fail(503,'Supervisor could not complete this request. Refresh and retry.');
+    }
+  };
+}
