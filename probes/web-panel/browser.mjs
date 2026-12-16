@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync,readFileSync } from 'node:fs';
+import {join} from 'node:path';
 import { pathToFileURL } from 'node:url';
 const {chromium}=await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href);
 const browser=await chromium.launch();
@@ -39,6 +40,7 @@ try {
   const add=page.getByRole('button',{name:'Add task',exact:true});
   const title=page.getByRole('textbox',{name:'Task title'});
   const more=exact('Models and activity');
+  await page.getByRole('heading',{name:'Workspace overview',exact:true}).waitFor();
   if(mode==='first'){
     await exact('No tasks yet').waitFor();
     assert.equal(await page.getByRole('button',{name:'Model settings',exact:true}).isVisible(),false);
@@ -62,6 +64,10 @@ try {
     await page.getByRole('checkbox',{name:'Build the feature'}).check();
     await page.getByRole('button',{name:'Save task',exact:true}).click();
     await exact('Waiting for: Build the feature').waitFor();
+    if(process.env.SUPERVISOR_SCREENSHOTS) await page.locator('.suv').screenshot({path:process.env.SUPERVISOR_SCREENSHOTS+'/overview.png'});
+    await page.getByLabel('Filter task status').selectOption('blocked');
+    assert.equal(await page.getByRole('button',{name:'Details: Build the feature',exact:true}).count(),0);
+    await page.getByLabel('Filter task status').selectOption('all');
     assert.equal(await page.getByRole('button',{name:'Start tracking: Review the changes',exact:true}).count(),0);
     await page.getByRole('button',{name:'Start tracking: Build the feature',exact:true}).click();
     await page.getByRole('button',{name:'Pause tracking: Build the feature',exact:true}).click();
@@ -126,6 +132,26 @@ try {
     assert.match(await composer.innerText(),/Inspect the result, without sending anything/);
     await page.getByRole('button',{name:'Supervisor',exact:true}).click();
     await exact('Up next: Review the changes').waitFor();
+    await page.getByRole('button',{name:'Details: Review the changes',exact:true}).click();
+    await page.getByRole('button',{name:'Open linked chat',exact:true}).click();
+    await composer.waitFor();
+    assert.equal((await composer.innerText()).split('Task: Review the changes').length,2);
+    const calls=join(process.env.SUPERVISOR_PROBE_ROOT,'fixture-model-calls.log');
+    assert.equal(existsSync(calls),false);
+    await page.getByRole('button',{name:'Send message',exact:true}).click();
+    for(let i=0;i<60&&!existsSync(calls);i++)await new Promise(resolve=>setTimeout(resolve,125));
+    assert.equal(readFileSync(calls,'utf8').trim(),'panel-model');
+    await page.getByRole('button',{name:'Supervisor',exact:true}).click();
+    await exact('Agent working: Review the changes').waitFor();
+    await page.getByRole('button',{name:'Details: Review the changes',exact:true}).click();
+    await page.getByRole('button',{name:'Stop agent turn…',exact:true}).click();
+    await page.getByRole('button',{name:'Keep running',exact:true}).click();
+    await exact('Agent working: Review the changes').waitFor();
+    await page.getByRole('button',{name:'Stop agent turn…',exact:true}).click();
+    await page.getByRole('button',{name:'Stop current turn',exact:true}).click();
+    await page.getByText('Stop requested in the linked Harness chat.',{exact:false}).waitFor();
+    await exact('Up next: Review the changes').waitFor();
+    await page.getByRole('button',{name:'Close details',exact:true}).click();
     await add.click();
     await title.fill('Delete this fixture task');
     await page.getByRole('button',{name:'Save task',exact:true}).click();
@@ -146,5 +172,5 @@ try {
     if(process.env.SUPERVISOR_SCREENSHOTS) await page.locator('.suv').screenshot({path:process.env.SUPERVISOR_SCREENSHOTS+'/mobile.png',animations:'disabled'});
   }
   assert.deepEqual(errors,[]);
-  console.log(mode==='first'?'Browser task details, start/pause/resume and native workspace isolation: PASS':'Browser restart, unsent Harness draft, guarded deletion and narrow viewport: PASS');
+  console.log(mode==='first'?'Browser task details, start/pause/resume and native workspace isolation: PASS':'Browser restart, unsent draft, one real native fixture turn stopped, and narrow viewport: PASS');
 } finally {await browser.close();}

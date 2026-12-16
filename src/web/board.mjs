@@ -172,6 +172,17 @@ export class Board {
   }
   done(workspace,id) { return this.transition(workspace,id,'done'); }
   reopen(workspace,id) { return this.transition(workspace,id,'reopen'); }
+  linkChat(workspace,id,revision,sessionId){
+    return this.#change(workspace,tasks=>{
+      const task=tasks.find(t=>t.id===id);
+      if(!task)rejected('This task was removed before its new chat could be linked.');
+      checkRevision(task,revision);
+      if(task.chatId)rejected('This task already has a linked chat.');
+      if(tasks.some(other=>other.chatId===sessionId))rejected('That chat is already linked to another task.');
+      task.chatId=sessionId;
+      touch(task);
+    });
+  }
   preferences(workspace) {
     return Object.fromEntries(this.#db.prepare('SELECT role,provider,model FROM workspace_routes WHERE workspace = ? ORDER BY role')
       .all(workspace).map(({role,provider,model})=>[role,{provider,model}]));

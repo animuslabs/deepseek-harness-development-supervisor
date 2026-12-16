@@ -51,6 +51,15 @@ window.__ModuleLoader__.load({
       .suv-pref-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:end; gap:8px; min-width:0 }
       .suv-check { display:flex; align-items:center; gap:7px; min-height:40px; overflow-wrap:anywhere; cursor:pointer }
       .suv [aria-pressed=true] { box-shadow:inset 0 -2px currentColor }
+      .suv-dashboard { display:grid; gap:12px; min-width:0 }
+      .suv-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin:0 }
+      .suv-metric { display:grid; gap:4px; min-width:0; padding:10px 12px; border:1px solid var(--dsw-alias-line-primary, color-mix(in srgb,currentColor 22%,transparent)); border-radius:10px }
+      .suv-metric dd { margin:0; font-size:24px; font-weight:600; line-height:1 }
+      .suv-metric dt { color:var(--dsw-alias-label-secondary,CanvasText); font-size:12px; line-height:1.35 }
+      .suv-live { font-weight:600 }
+      .suv-search { margin-block:0; gap:8px; display:flex; flex-wrap:wrap; align-items:end }
+      .suv-search label:first-child { flex:1 1 190px }
+      @media(max-width:570px) { .suv-metrics {grid-template-columns:repeat(2,minmax(0,1fr))} }
       @media(max-width:480px) { .suv-pref-row { grid-template-columns:minmax(0,1fr) }.suv-header h1 {font-size:22px} }
     `;
     const button=(label,props={})=>h(Button,{type:'button',className:'suv-button',...props},label);
@@ -87,6 +96,10 @@ window.__ModuleLoader__.load({
       const [generation,setGeneration]=useState(0);
       const [editor,setEditor]=useState(null);
       const [confirmDelete,setConfirmDelete]=useState(false);
+      const [confirmStop,setConfirmStop]=useState(false);
+      const [chatStatus,setChatStatus]=useState(null);
+      const [filter,setFilter]=useState('all');
+      const [search,setSearch]=useState('');
       const addButton=useRef(null);
       const titleInput=useRef(null);
       const taskHeading=useRef(null);
@@ -97,6 +110,9 @@ window.__ModuleLoader__.load({
       const catalogRequest=useRef(null);
       const activityRequest=useRef(null);
       const visible=view?.workspace===id?view:null;
+      const hasLinked=visible?.tasks.some(t=>t.chatLinked)??false;
+      const chatStates=chatStatus?.workspace===id?chatStatus.tasks:[];
+      const chatState=task=>chatStates.find(c=>c.id===task.id)?.state;
       const showError=e=>{if(e?.name!=='AbortError')setError(e.message);};
       useEffect(()=>{
         const controller=new AbortController();
@@ -117,23 +133,42 @@ window.__ModuleLoader__.load({
         return ()=>controller.abort();
       },[id,generation]);
       useEffect(()=>()=>{pending.current?.abort();catalogRequest.current?.abort();activityRequest.current?.abort();},[]);
+      useEffect(()=>{
+        if(!id||!hasLinked)return;
+        const controller=new AbortController();
+        let inFlight=false;
+        async function refreshChatStates(){
+          if(inFlight||document.visibilityState==='hidden')return;
+          inFlight=true;
+          try {
+            const result=await request('?'+new URLSearchParams({workspace:id,chats:'1'}),undefined,controller.signal);
+            if(!controller.signal.aborted)setChatStatus(previous=>JSON.stringify(previous)===JSON.stringify(result)?previous:result);
+          } catch {
+            if(!controller.signal.aborted)setChatStatus(null);
+          } finally {inFlight=false;}
+        }
+        void refreshChatStates();
+        document.addEventListener('visibilitychange',refreshChatStates);
+        const timer=window.setInterval(refreshChatStates,2500);
+        return ()=>{controller.abort();window.clearInterval(timer);document.removeEventListener('visibilitychange',refreshChatStates);};
+      },[id,hasLinked,generation]);
       useEffect(()=>{if(editingId!==undefined)titleInput.current?.focus();},[editingId]);
       function openEditor(task,trigger){
         opener.current=trigger;
-        setError('');setNotice('');setConfirmDelete(false);
+        setError('');setNotice('');setConfirmDelete(false);setConfirmStop(false);
         setEditor(task?{id:task.id,title:task.title,dependencies:task.dependencies,details:task.details,revision:task.revision}:
           {id:null,title:'',dependencies:[],details:emptyDetails,revision:null});
       }
       function closeEditor(deleted=false){
-        setEditor(null);setConfirmDelete(false);
+        setEditor(null);setConfirmDelete(false);setConfirmStop(false);
         if (!deleted&&opener.current?.isConnected) opener.current.focus();
         else taskHeading.current?.focus();
       }
       function select(event){
         pending.current?.abort();pending.current=null;setBusy(false);
-        activityRequest.current?.abort();activityRequest.current=null;setActivity(null);setActivityBusy(false);
+        activityRequest.current?.abort();activityRequest.current=null;setActivity(null);setActivityBusy(false);setChatStatus(null);setSearch('');setFilter('all');
         active.current=event.target.value;rememberWorkspace(active.current);setId(active.current);setView(null);
-        setError('');setNotice('');setEditor(null);setConfirmDelete(false);
+        setError('');setNotice('');setEditor(null);setConfirmDelete(false);setConfirmStop(false);
       }
       async function change(action,data={},after){
         if(!id||pending.current)return;
@@ -142,7 +177,7 @@ window.__ModuleLoader__.load({
         try{
           const result=await request('',{action,workspace:id,...data},controller.signal);
           if(!controller.signal.aborted&&active.current===id){
-            setView(result);setNotice(action==='done'?'Task marked done. No verification ran.':action==='reopen'?'Task reopened.':result.message);after?.(result);
+            setView(result);setNotice(action==='done'?'Task marked done. No verification ran.':action==='reopen'?'Task reopened.':result.message);await after?.(result);
           }
         }catch(e){if(!controller.signal.aborted&&active.current===id)showError(e);}
         finally{if(pending.current===controller){pending.current=null;setBusy(false);}}
@@ -194,6 +229,23 @@ window.__ModuleLoader__.load({
         const doing=tasks.filter(t=>t.state==='in-progress');
         const paused=tasks.filter(t=>t.state==='paused');
         const selected=editor?.id?byId.get(editor.id):null;
+        const matches=task=>(filter==='all'||filter===task.state)&&
+          (!search.trim()||[task.title,task.details.description,task.details.note].some(text=>text.toLowerCase().includes(search.trim().toLowerCase())));
+        const running=tasks.filter(task=>chatState(task)==='running');
+        const next=byId.get(visible.next);
+        let focus=running[0]??doing[0]??next;
+        const focusKind=running[0]?'Agent working':doing[0]?'In progress':'Up next';
+        const chatLabels={running:'Agent running',idle:'Chat idle','not-attached':'Chat not loaded',unavailable:'Chat unavailable'};
+        const linkedLabel=task=>task.chatLinked?(chatLabels[chatState(task)]??'Chat linked · checking status'):null;
+        function chat(task){
+          change('chat',{id:task.id,revision:task.revision},async result=>{
+            const updated=result.tasks.find(t=>t.id===task.id);
+            if(updated)setEditor(current=>current?.id===updated.id&&current.revision===task.revision?
+              {...current,revision:updated.revision}:current);
+            await openDraft(result.chat.sessionId,result.chat.created?taskPrompt(task):undefined);
+          });
+        }
+
         const dependencyCandidates=tasks.filter(task=>task.id!==editor?.id);
         const attention=task=>task.waitingOn.length?'Waiting for: '+task.waitingOn.map(titleOf).join(', '):
           task.dependencies.length?'After: '+task.dependencies.map(titleOf).join(', '):null;
@@ -215,16 +267,38 @@ window.__ModuleLoader__.load({
               task.details.note?h('span',{className:'suv-muted'},'Progress: '+task.details.note.slice(0,160)+(task.details.note.length>160?'…':'')):null),
             h('div',{className:'suv-row'},
               h('span',{className:'suv-pill'},statuses[task.state]),
+              task.chatLinked?h('span',{className:'suv-pill '+(chatState(task)==='running'?'suv-live':'' )},linkedLabel(task)):null,
               primary?button(primary[1],{variant:'ghost',disabled:busy||task.waitingOn.length>0,
                 'aria-label':primary[1]+': '+titleOf(task.id),
                 onClick:()=>act(primary[0],task,()=>taskHeading.current?.focus())}):null,
               button('Details',{variant:'outline','aria-label':'Details: '+titleOf(task.id),
                 onClick:event=>openEditor(task,event.currentTarget)})));
         };
-        const group=(name,rows)=>rows.length?h('section',{className:'suv-stack',key:name},
-          h('h2',null,name),h('ul',{className:'suv-tasks'},...rows.map(item))):null;
+        const group=(name,rows)=>{
+          const filtered=rows.filter(matches);
+          return filtered.length?h('section',{className:'suv-stack',key:name},
+            h('h2',null,name),h('ul',{className:'suv-tasks'},...filtered.map(item))):null;
+        };
+        const metrics=()=>h('section',{className:'suv-dashboard','aria-label':'Workspace overview'},
+          h('h2',null,'Workspace overview'),
+          h('dl',{className:'suv-metrics'},
+            ...[['Ready',ready.length],['In progress',doing.length],['Paused or waiting',paused.length+waiting.length],['Done',finished.length]]
+              .map(([label,count])=>h('div',{key:label,className:'suv-metric'},h('dt',null,label),h('dd',null,count)))),
+          h('div',{className:'suv-next suv-stack'},
+            h('div',{className:'suv-row suv-split'},h('p',null,focus?
+              h('span',null,h('strong',null,focusKind+': '),titleOf(focus.id)):
+              tasks.length===0?'Add a task to get started.':finished.length===tasks.length?'All tasks are done.':'No task is ready to start.'),
+              focus? button('Open task',{variant:'outline',onClick:event=>openEditor(focus,event.currentTarget)}):null),
+            tasks.length?h('div',{className:'suv-stack'},
+              h('p',{className:'suv-muted'},finished.length+' of '+tasks.length+' done · '+running.length+' linked '+(running.length===1?'chat running':'chats running')),
+              h('progress',{className:'suv-progress',max:tasks.length,value:finished.length,'aria-label':'Tasks done'})):null));
+        const toolbar=()=>tasks.length>1?h('div',{className:'suv-search'},
+          h('label',{className:'suv-field'},'Find tasks',h('input',{className:'suv-control',type:'search',value:search,placeholder:'Search title, details, or notes',
+            onChange:event=>setSearch(event.target.value)})),
+          h('label',{className:'suv-field'},'Status',h('select',{className:'suv-control','aria-label':'Filter task status',value:filter,
+            onChange:event=>setFilter(event.target.value)},option('all','All statuses'),...Object.entries(statuses).map(([v,label])=>option(v,label))))):null;
         const taskDetails=()=>editor?h('section',{id:'suv-task-editor',className:'suv-panel suv-stack','aria-label':editor.id?'Task details':'New task',
-          onKeyDown:event=>{if(event.key==='Escape'&&!busy){event.stopPropagation();if(confirmDelete)setConfirmDelete(false);else closeEditor();}}},
+          onKeyDown:event=>{if(event.key==='Escape'&&!busy){event.stopPropagation();if(confirmDelete)setConfirmDelete(false);else if(confirmStop)setConfirmStop(false);else closeEditor();}}},
           h('h2',null,editor.id?'Task details':'New task'),
           selected?h('p',{className:'suv-muted'},statuses[selected.state]+(attention(selected)?' · '+attention(selected):'')):null,
           editor.id&&!selected?h('p',null,'This task no longer exists. Close these details and refresh the board.'):null,
@@ -256,12 +330,21 @@ window.__ModuleLoader__.load({
               button(editor.id?'Close details':'Cancel',{disabled:busy,onClick:()=>closeEditor()}))),
           selected?h('div',{className:'suv-stack'},
             h('div',{className:'suv-row'},
-              button('Open chat draft',{disabled:busy||!['ready','in-progress'].includes(selected.state),
-                onClick:()=>openDraft(id,taskPrompt(selected))}),
+              button(selected.chatLinked?'Open linked chat':'Open chat draft',{
+                disabled:busy||(selected.chatLinked?chatState(selected)==='unavailable':!['ready','in-progress'].includes(selected.state)),
+                onClick:()=>chat(selected)}),
+              chatState(selected)==='running'?button('Stop agent turn…',{variant:'outline',disabled:busy,onClick:()=>{setConfirmStop(true);setConfirmDelete(false);}}):null,
               button('Mark done',{disabled:busy||selected.state==='done-manual'||selected.waitingOn.length>0,
                 onClick:()=>act('done',selected)}),
-              button('Delete task…',{disabled:busy,onClick:()=>setConfirmDelete(true)})),
-            h('p',{className:'suv-muted'},'Adds the saved brief to the chat draft in this workspace. Nothing is sent until you send it in Harness.'),
+              button('Delete task…',{disabled:busy,onClick:()=>{setConfirmDelete(true);setConfirmStop(false);}})),
+            h('p',{className:'suv-muted'},selected.chatLinked?linkedLabel(selected)+'. Tracking status and Harness execution are separate.':
+              'Creates one linked chat with the saved brief as a draft. You decide when to send it.'),
+            confirmStop?h('div',{className:'suv-confirm suv-stack',role:'group','aria-label':'Confirm stopping the linked chat'},
+              h('strong',null,'Stop the current agent turn?'),
+              h('p',{className:'suv-muted'},'This requests cancellation in the linked chat. It does not undo work or stop other chats.'),
+              h('div',{className:'suv-row'},button('Stop current turn',{variant:'outline',disabled:busy,
+                onClick:()=>act('stop-chat',selected,()=>setConfirmStop(false))}),
+                button('Keep running',{disabled:busy,onClick:()=>setConfirmStop(false)}))):null,
             confirmDelete?h('div',{className:'suv-confirm suv-stack',role:'group','aria-label':'Confirm task deletion'},
               h('strong',null,'Permanently delete '+selected.title+'?'),
               h('p',{className:'suv-muted'},'This removes it from Supervisor, not your Harness chats. This can’t be undone.'),
@@ -270,18 +353,17 @@ window.__ModuleLoader__.load({
                   onClick:()=>change('delete',{id:selected.id,revision:editor.revision,confirmed:true},()=>closeEditor(true))}),
                 button('Keep task',{disabled:busy,onClick:()=>setConfirmDelete(false)}))):null):null):null;
         return h('section',{className:'suv-grid','aria-label':'Task board'},
+          metrics(),
           h('div',{className:'suv-row suv-split'},h('h2',{ref:taskHeading,tabIndex:-1},'Tasks'),
             button('Add task',{ref:addButton,variant:'primary','aria-expanded':editor?.id===null,'aria-controls':editor?'suv-task-editor':undefined,
               onClick:event=>{if(editor?.id===null)titleInput.current?.focus();else openEditor(null,event.currentTarget);}})),
           taskDetails(),
-          tasks.length? h('div',{className:'suv-stack'},
-            h('p',{className:'suv-muted'},finished.length+' of '+tasks.length+' done'),
-            h('progress',{className:'suv-progress',max:tasks.length,value:finished.length,'aria-label':'Tasks done'}),
-            h('p',{className:'suv-next'},visible.next?h('span',null,h('strong',null,'Up next: '),titleOf(visible.next)):
-              finished.length===tasks.length?'All tasks are done.':'No task is ready to start.')) :
-            h('div',{className:'suv-panel suv-stack'},h('strong',null,'No tasks yet'),h('p',{className:'suv-muted'},'Add the first piece of work you want to track.')),
+          toolbar(),
+          !tasks.length?h('div',{className:'suv-panel suv-stack'},h('strong',null,'No tasks yet'),h('p',{className:'suv-muted'},'Add the first piece of work you want to track.')):null,
+          tasks.length&&!tasks.some(matches)?h('p',null,'No tasks match those filters.'):null,
           group('In progress',doing),group('Ready to work on',ready),group('Paused',paused),group('Waiting',waiting),
-          finished.length?h('details',null,h('summary',null,'Done ('+finished.length+')'),h('ul',{className:'suv-tasks'},...finished.map(item))):null);
+          finished.filter(matches).length?(filter==='done-manual'?group('Done',finished):
+            h('details',null,h('summary',null,'Done ('+finished.filter(matches).length+')'),h('ul',{className:'suv-tasks'},...finished.filter(matches).map(item)))):null);
       }
       function settings(){
         if(!visible)return null;
@@ -331,10 +413,19 @@ window.__ModuleLoader__.load({
     }
 
     function apply(ctx){
-      ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key,inject:()=>({openDraft:(workspace,prompt)=>
-        ctx.uiWorkspace.startSession(workspace,{prompt,whenDraftExists:'append'})})},Panel));
+      ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key,inject:()=>({
+        async openDraft(sessionId,prompt){
+          if(prompt===undefined){ctx.uiWorkspace.openSession(sessionId);return;}
+          await ctx.sessions.using(sessionId,{source:'workspaceOperation'},async reference=>{
+            const binding=await reference.ready;
+            const result=ctx.conversation.input.requestDraftInitialization(binding,{prompt,whenDraftExists:'keep'});
+            if(result==='blocked')throw Error('The task chat was linked, but the draft could not be filled. Reopen the linked chat.');
+            ctx.uiWorkspace.openSession(sessionId);
+          });
+        },
+      })},Panel));
       ctx.slots.inject('sidebar.panellist',()=>ctx.slots.register({name:'sidebar.panellist',id:key,order:8,label:'Supervisor'},icon));
     }
-    return {apply,inject:['slots','uiWorkspace']};
+    return {apply,inject:['slots','uiWorkspace','sessions','conversation']};
   },
 });

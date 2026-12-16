@@ -19,8 +19,8 @@ function project(board,id) {
   const completed=new Set(tasks.filter(t=>t.status==='done').map(t=>t.id));
   const next=nextBoardTask(tasks)??null;
   return {mode:'manual', workspace:id, next, routes:board.preferences(id),
-    tasks:tasks.map(({id,title,dependencies,status,details,revision,updatedAt})=>({
-      id,title,dependencies,revision:revision??null,updatedAt:updatedAt??null,details:details??emptyDetails,
+    tasks:tasks.map(({id,title,dependencies,status,details,revision,updatedAt,chatId})=>({
+      id,title,dependencies,chatLinked:!!chatId,revision:revision??null,updatedAt:updatedAt??null,details:details??emptyDetails,
       waitingOn:dependencies.filter(d=>!completed.has(d)),
       state:status==='done'?'done-manual':status==='paused'||status==='in-progress'?status:
         dependencies.every(d=>completed.has(d))?'ready':'blocked',
@@ -57,7 +57,7 @@ function publicCatalog(native) {
 }
 
 // Mounted only through Harness's owner-only /api Fetch registry, never as a public web resource.
-export function createSupervisorApi({board,registry,catalog,activity}) {
+export function createSupervisorApi({board,registry,catalog,activity,chats}) {
   const record=id=>{
     if (!validId(id)) return null;
     const matches=registry.list().filter(row=>row.id===id);
@@ -75,6 +75,11 @@ export function createSupervisorApi({board,registry,catalog,activity}) {
         const keys=[...url.searchParams.keys()];
         if (!keys.length) return json({workspaces:registry.list().map(row=>({id:row.id,title:row.title}))});
         if (keys.length===1 && url.searchParams.get('catalog')==='1') return json(publicCatalog(await catalog()));
+        if (keys.length===2 && keys.includes('workspace') && url.searchParams.get('chats')==='1'){
+          const id=url.searchParams.get('workspace');
+          if (!workspace(id)) return fail(404,'This Harness workspace is not registered.');
+          return json({workspace:id,tasks:chats?.snapshot(id)??[]});
+        }
         if (keys.length===2 && keys.includes('workspace') && url.searchParams.get('activity')==='1'){
           const row=record(url.searchParams.get('workspace'));
           if (!row) return fail(404,'This Harness workspace is not registered.');
@@ -115,12 +120,22 @@ export function createSupervisorApi({board,registry,catalog,activity}) {
       } else if (body.action==='edit' && known(body,['action','workspace','id','revision','title','dependencies','details']) &&
           taskRef(body) && revisionToken(body)){
         message=board.edit(id,body.id,body.revision,body.title,body.dependencies,body.details);
+      } else if (['chat','stop-chat'].includes(body.action) && known(body,['action','workspace','id','revision']) &&
+          taskRef(body) && revisionToken(body)){
+        if(!chats)return fail(503,'Task chat controls aren’t available in this Harness profile.');
+        if(body.action==='chat'){
+          const chat=await chats.open(id,body.id,body.revision,request.signal);
+          return json({...project(board,id),chat,message:'Task chat ready. No prompt sent.'});
+        }
+        message=chats.stop(id,body.id,body.revision);
       } else if (['start','pause','resume','done','reopen'].includes(body.action) && taskRef(body) &&
           ((known(body,['action','workspace','id','revision']) && revisionToken(body)) ||
           (['done','reopen'].includes(body.action)&&known(body,['action','workspace','id'])))){
         message=board.transition(id,body.id,body.action,body.revision);
       } else if (body.action==='delete' && known(body,['action','workspace','id','revision','confirmed']) &&
           taskRef(body) && revisionToken(body) && body.confirmed===true){
+        const task=board.read(id).find(row=>row.id===body.id);
+        if(task&&chats?.isRunning(id,task))return fail(409,'Stop the linked chat’s active turn before deleting this task.');
         message=board.transition(id,body.id,'delete',body.revision);
       } else if (body.action==='route' && known(body,['action','workspace','role','route']) && roles.includes(body.role)){
         const route=body.route;

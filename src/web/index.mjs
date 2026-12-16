@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { Board, BoardRejection, boardText, taskId } from './board.mjs';
 
+import { createTaskChats } from './task-chats.mjs';
 import { apiPath, createSupervisorApi } from './api.mjs';
 
 export const inject=['commands','workspaceRegistry'];
@@ -43,11 +44,16 @@ export function handler(registry,board,{agent,rawInput='',signal}) {
 export function apply(ctx,config) {
   const board=new Board(config?.stateDir);
   ctx.effect(()=>()=>board.close());
-  ctx.inject(['connection','modelController'], scope=>{
+  ctx.inject(['connection','modelController','sessionController','agents'], scope=>{
+    const chats=createTaskChats({board,registry:scope.workspaceRegistry,
+      workspaceFor:agent=>workspaceFor(scope.workspaceRegistry,agent),
+      controller:scope.sessionController,agentFor:id=>scope.agents.get(id),
+      isArchived:id=>scope.workspaceRegistry.archivedSessionIds.includes(id),
+    });
     scope.connection.fetch.register({
       path:apiPath, methods:['GET','POST'], requestBody:'streaming',
       fetch:createSupervisorApi({
-        board,registry:scope.workspaceRegistry,catalog:()=>scope.modelController.catalog(),
+        board,registry:scope.workspaceRegistry,chats,catalog:()=>scope.modelController.catalog(),
         activity:sessionId=>scope.waterfall('workspace/session-activity',{sessionId},()=>Promise.resolve([])),
       }),
     });

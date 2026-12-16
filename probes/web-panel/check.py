@@ -1,8 +1,21 @@
 """Offline native Web browser check. Requires installed Harness, pnpm and Playwright Chromium."""
-import json, os, re, shutil, subprocess, tempfile, time
+import http.server, json, os, re, shutil, subprocess, tempfile, threading, time
 from pathlib import Path
 src=Path(__file__).resolve().parent
-def run(root):
+class FixtureModel(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+    def do_POST(self):
+        message=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if self.path!='/v1/chat/completions' or message.get('model')!='panel-model':
+            self.send_error(400)
+            return
+        with (self.server.root/'fixture-model-calls.log').open('a') as log:
+            log.write('panel-model\n')
+        # Hold the only response while the test cancels the real native agent turn.
+        self.server.release.wait(timeout=30)
+
+def run(root, model_port):
     root=root.resolve()
     for name in ['home','dsh','cache','alpha','beta','bin']:
         (root/name).mkdir()
@@ -23,11 +36,12 @@ def run(root):
     shutil.copyfile(src/'fixture.mjs',root/'fixture.mjs')
     profile_overlay=[
         {'id':'llm-deepseek','disabled':True},{'id':'llm-deepseek-account','disabled':True},
+        {'id':'session-title-llm','disabled':True},
         {'id':'ui-settings-models','config':{'credentialOnboarding':False}},
         {'id':'agent-default-model','config':{'provider':'panel-local','model':'panel-model'}},
         {'insert':[{'id':'panel-fixture-model','name':'@deepseek-ai/dsh-llm-pi-ai/provider',
              'config':{'provider':'panel-local','displayName':'Fixture Local','api':'openai-completions',
-                'apiKeyEnv':'SUPERVISOR_FIXTURE_TOKEN','baseURL':'http://127.0.0.1:1/v1',
+                'apiKeyEnv':'SUPERVISOR_FIXTURE_TOKEN','baseURL':f'http://127.0.0.1:{model_port}/v1','retryPolicy':{'mode':'normal','maxRetries':0},
                 'models':[{'id':'panel-model','contextWindow':8192,'maxTokens':512}]}},
              {'id':'panel-fixture-workspaces','name':'./fixture.mjs'}]}]
     overlay=root/'fixture.yml'
@@ -66,4 +80,16 @@ def run(root):
                     except subprocess.TimeoutExpired:host.kill();host.wait()
 if __name__=='__main__':
     with tempfile.TemporaryDirectory(prefix='supervisor-native-panel-') as name:
-        run(Path(name))
+        with http.server.ThreadingHTTPServer(('127.0.0.1',0),FixtureModel) as server:
+            server.root=Path(name)
+            server.release=threading.Event()
+            worker=threading.Thread(target=server.serve_forever,daemon=True)
+            worker.start()
+            try:
+                run(server.root,server.server_address[1])
+                calls=(server.root/'fixture-model-calls.log').read_text().splitlines()
+                assert calls==['panel-model'],f'Unexpected fixture request count: {len(calls)}'
+            finally:
+                server.release.set()
+                server.shutdown()
+                worker.join()
