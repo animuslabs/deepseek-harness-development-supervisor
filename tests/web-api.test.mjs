@@ -41,7 +41,7 @@ test('mutations reject cross-site forms, unknown fields, and oversized input wit
   assert.equal((await call('',data,{'content-type':'application/x-www-form-urlencoded'}))[0],403);
   assert.equal((await call('',data,{'content-type':'application/json','x-dsh-supervisor':'1','sec-fetch-site':'cross-site'}))[0],403);
   assert.equal((await call('',{...data,path:'/private/alpha'}))[0],400);
-  assert.equal((await call('',{...data,title:'x'.repeat(5000)}))[0],413);
+  assert.equal((await call('',{...data,title:'x'.repeat(25000)}))[0],413);
   assert.deepEqual(board.read('native-alpha'),[]);
 });
 test('role routes are workspace preferences, validated by catalog without exposing provider errors or model secrets',async t=>{
@@ -119,4 +119,56 @@ test('the task board accepts titles without IDs and allocates stable unique IDs 
   assert.equal((await call('',{action:'add',workspace:'native-alpha',title:'✦',dependencies:[]}))[0],200);
   assert.equal(board.read('native-alpha')[2].id,'task');
   assert.equal((await call('',{action:'add',workspace:'native-alpha',title:'No',id:null,dependencies:[]}))[0],409);
+});
+test('task details, manual lifecycle, and guarded deletion are persisted with workspace isolation',async t=>{
+  const {call,board,dir}=setup(t);
+  const fields={description:'Implement changes.\nKeep the API stable.',acceptance:'Tests pass.',note:'Starting with the API.'};
+  const get=async()=> (await call('?workspace=native-alpha'))[1];
+  const act=(action,id,extra={})=>call('',{action,id,workspace:'native-alpha',...extra});
+  assert.equal((await call('',{action:'add',workspace:'native-alpha',title:'Build',dependencies:[],details:fields}))[0],200);
+  assert.equal((await call('',{action:'add',workspace:'native-alpha',title:'Review',dependencies:['build']}))[0],200);
+  const first=(await get()).tasks[0];
+  assert.deepEqual(first.details,fields);
+  const second=await act('start','review',{revision:(await get()).tasks[1].revision});
+  assert.equal(second[0],409);
+  assert.equal((await act('start','build',{revision:first.revision}))[0],200);
+  assert.equal((await get()).tasks[0].state,'in-progress');
+  assert.equal((await act('pause','build',{revision:first.revision}))[0],409);
+  let current=(await get()).tasks[0];
+  assert.equal((await act('pause','build',{revision:current.revision}))[0],200);
+  current=(await get()).tasks[0];
+  assert.equal(current.state,'paused');
+  assert.deepEqual(current.details,fields);
+  assert.equal((await act('delete','build',{revision:current.revision,confirmed:true}))[0],409);
+  assert.equal((await act('resume','build',{revision:current.revision}))[0],200);
+  current=(await get()).tasks[0];
+  assert.equal((await act('done','build',{revision:current.revision}))[0],200);
+  assert.equal((await get()).tasks[1].state,'ready');
+  const review=(await get()).tasks[1];
+  const edited={...fields,note:'Review started'};
+  assert.equal((await act('edit','review',{revision:review.revision,title:'Review changes',dependencies:[],details:edited}))[0],200);
+  assert.equal((await act('delete','review',{revision:review.revision,confirmed:true}))[0],409);
+  current=(await get()).tasks[1];
+  assert.equal((await act('delete','review',{revision:current.revision,confirmed:false}))[0],400);
+  assert.equal((await act('delete','review',{revision:current.revision,confirmed:true}))[0],200);
+  assert.equal((await get()).tasks.length,1);
+  assert.deepEqual(board.read('native-beta'),[]);
+  const reopened=new Board(dir);
+  try {assert.deepEqual(reopened.read('native-alpha')[0].details,fields);} finally {reopened.close();}
+});
+
+test('editing dependencies is atomic: cycles and invalidating active work are rejected',async t=>{
+  const {board,call}=setup(t);
+  board.add('native-alpha','build','Build');
+  board.add('native-alpha','review','Review',['build']);
+  const fieldset={description:'',acceptance:'',note:''};
+  const send=dependencies=>call('',{action:'edit',workspace:'native-alpha',id:'build',revision:board.read('native-alpha')[0].revision,
+    title:'Build',dependencies,details:fieldset});
+  assert.equal((await send(['review']))[0],409);
+  assert.deepEqual(board.read('native-alpha')[0].dependencies,[]);
+  board.add('native-alpha','other','Other');
+  const build=board.read('native-alpha')[0];
+  assert.equal((await call('',{action:'start',workspace:'native-alpha',id:'build',revision:build.revision}))[0],200);
+  assert.equal((await send(['other']))[0],409);
+  assert.equal(board.read('native-alpha')[0].status,'in-progress');
 });

@@ -5,8 +5,19 @@ window.__ModuleLoader__.load({
     const {createElement:h,useEffect,useRef,useState}=require('react');
     const {Button}=require('@deepseek-ai/dsh-client-ui-primitives/client');
     const key='development-supervisor';
+    const workspaceKey=key+':workspace';
+    const lastWorkspace=()=>{try{return sessionStorage.getItem(workspaceKey);}catch{return null;}};
+    const rememberWorkspace=id=>{try{sessionStorage.setItem(workspaceKey,id);}catch{/* Optional preference. */}};
     const roles=[['controller','Controller'],['developer','Developer'],['reviewer','Reviewer'],['verifier','Verifier']];
-    const statuses={ready:'Ready',blocked:'Blocked','done-manual':'Done manually'};
+    const statuses={ready:'Ready',blocked:'Waiting','in-progress':'In progress',paused:'Paused','done-manual':'Done manually'};
+    const emptyDetails={description:'',acceptance:'',note:''};
+    function taskPrompt(task){
+      const parts=['Task: '+task.title];
+      for(const [key,label] of [['description','Description'],['acceptance','Acceptance criteria'],['note','Progress notes']]){
+        if(task.details[key])parts.push(label+':\n'+task.details[key]);
+      }
+      return parts.join('\n\n');
+    }
     const css=`
       .suv { height:100%; min-width:0; overflow:auto; background:var(--dsw-alias-bg-base,Canvas); color:var(--dsw-alias-label-primary,CanvasText); font-size:14px; line-height:1.55 }
       .suv * { box-sizing:border-box }
@@ -31,7 +42,9 @@ window.__ModuleLoader__.load({
       .suv-control option { background:Canvas; color:CanvasText }
       .suv-button,.suv summary { min-height:40px }
       .suv summary { cursor:pointer; padding:8px 0; overflow-wrap:anywhere }
-      .suv :where(button,select,input,summary,[tabindex]):focus-visible { outline:2px solid Highlight; outline-offset:2px }
+      .suv textarea { width:100%; min-height:72px; resize:vertical }
+      .suv-confirm { border-inline-start:3px solid currentColor; padding-inline-start:10px }
+      .suv :where(button,select,input,textarea,summary,[tabindex]):focus-visible { outline:2px solid Highlight; outline-offset:2px }
       .suv-status:empty { position:absolute; width:1px; height:1px; overflow:hidden }
       .suv-error { border-inline-start:3px solid currentColor; padding-inline-start:10px }
       .suv-pill { font-size:12px; white-space:nowrap; padding:2px 6px; border-radius:5px; background:color-mix(in srgb,currentColor 8%,transparent) }
@@ -59,7 +72,7 @@ window.__ModuleLoader__.load({
       if (!res.ok) throw Error(data.error||'Supervisor request failed.');
       return data;
     }
-    function Panel(){
+    function Panel({openDraft}){
       const [workspaces,setWorkspaces]=useState(null);
       const [id,setId]=useState('');
       const [view,setView]=useState(null);
@@ -72,12 +85,13 @@ window.__ModuleLoader__.load({
       const [error,setError]=useState('');
       const [notice,setNotice]=useState('');
       const [generation,setGeneration]=useState(0);
-      const [adding,setAdding]=useState(false);
+      const [editor,setEditor]=useState(null);
+      const [confirmDelete,setConfirmDelete]=useState(false);
       const addButton=useRef(null);
       const titleInput=useRef(null);
       const taskHeading=useRef(null);
-      const [title,setTitle]=useState('');
-      const [deps,setDeps]=useState([]);
+      const opener=useRef(null);
+      const editingId=editor?.id;
       const active=useRef(id);
       const pending=useRef(null);
       const catalogRequest=useRef(null);
@@ -88,7 +102,10 @@ window.__ModuleLoader__.load({
         const controller=new AbortController();
         request('',undefined,controller.signal).then(result=>{
           setWorkspaces(result.workspaces);
-          setId(previous=>result.workspaces.some(w=>w.id===previous)?previous:result.workspaces[0]?.id||'');
+          setId(previous=>{
+            const preferred=previous||lastWorkspace();
+            return result.workspaces.some(w=>w.id===preferred)?preferred:result.workspaces[0]?.id||'';
+          });
         }).catch(showError);
         return ()=>controller.abort();
       },[generation]);
@@ -100,16 +117,23 @@ window.__ModuleLoader__.load({
         return ()=>controller.abort();
       },[id,generation]);
       useEffect(()=>()=>{pending.current?.abort();catalogRequest.current?.abort();activityRequest.current?.abort();},[]);
-      useEffect(()=>{if(adding)titleInput.current?.focus();},[adding]);
-      function closeComposer(){
-        setAdding(false);setTitle('');setDeps([]);
-        addButton.current?.focus();
+      useEffect(()=>{if(editingId!==undefined)titleInput.current?.focus();},[editingId]);
+      function openEditor(task,trigger){
+        opener.current=trigger;
+        setError('');setNotice('');setConfirmDelete(false);
+        setEditor(task?{id:task.id,title:task.title,dependencies:task.dependencies,details:task.details,revision:task.revision}:
+          {id:null,title:'',dependencies:[],details:emptyDetails,revision:null});
+      }
+      function closeEditor(deleted=false){
+        setEditor(null);setConfirmDelete(false);
+        if (!deleted&&opener.current?.isConnected) opener.current.focus();
+        else taskHeading.current?.focus();
       }
       function select(event){
         pending.current?.abort();pending.current=null;setBusy(false);
         activityRequest.current?.abort();activityRequest.current=null;setActivity(null);setActivityBusy(false);
-        active.current=event.target.value;setId(active.current);setView(null);
-        setError('');setNotice('');setAdding(false);setTitle('');setDeps([]);
+        active.current=event.target.value;rememberWorkspace(active.current);setId(active.current);setView(null);
+        setError('');setNotice('');setEditor(null);setConfirmDelete(false);
       }
       async function change(action,data={},after){
         if(!id||pending.current)return;
@@ -118,7 +142,7 @@ window.__ModuleLoader__.load({
         try{
           const result=await request('',{action,workspace:id,...data},controller.signal);
           if(!controller.signal.aborted&&active.current===id){
-            setView(result);setNotice(action==='done'?'Task marked done. No verification ran.':action==='reopen'?'Task reopened.':result.message);after?.();
+            setView(result);setNotice(action==='done'?'Task marked done. No verification ran.':action==='reopen'?'Task reopened.':result.message);after?.(result);
           }
         }catch(e){if(!controller.signal.aborted&&active.current===id)showError(e);}
         finally{if(pending.current===controller){pending.current=null;setBusy(false);}}
@@ -167,40 +191,96 @@ window.__ModuleLoader__.load({
         const finished=tasks.filter(t=>t.state==='done-manual');
         const ready=tasks.filter(t=>t.state==='ready');
         const waiting=tasks.filter(t=>t.state==='blocked');
-        const item=task=>h('li',{className:'suv-task',key:task.id},
-          h('div',{className:'suv-task-info'},
-            h('strong',null,titleOf(task.id)),
-            task.dependencies.length?h('span',{className:'suv-muted'},
-              (task.state==='blocked'?'Waiting for: ':'After: ')+task.dependencies
-                .filter(id=>task.state!=='blocked'||byId.get(id)?.state!=='done-manual').map(titleOf).join(', ')):null),
-          h('div',{className:'suv-row'},
-            h('span',{className:'suv-pill'},statuses[task.state]),
-            task.state==='blocked'?null:button(task.state==='done-manual'?'Reopen':'Mark done',{
-              variant:'ghost',disabled:busy,
-              'aria-label':(task.state==='done-manual'?'Reopen ':'Mark done: ')+titleOf(task.id),
-              onClick:()=>change(task.state==='done-manual'?'reopen':'done',{id:task.id},()=>taskHeading.current?.focus())})));
+        const doing=tasks.filter(t=>t.state==='in-progress');
+        const paused=tasks.filter(t=>t.state==='paused');
+        const selected=editor?.id?byId.get(editor.id):null;
+        const dependencyCandidates=tasks.filter(task=>task.id!==editor?.id);
+        const attention=task=>task.waitingOn.length?'Waiting for: '+task.waitingOn.map(titleOf).join(', '):
+          task.dependencies.length?'After: '+task.dependencies.map(titleOf).join(', '):null;
+        function act(action,task,after){
+          change(action,{id:task.id,revision:task.revision},result=>{
+            const updated=result.tasks.find(t=>t.id===task.id);
+            if(updated)setEditor(current=>current?.id===task.id&&current.revision===task.revision?
+              {...current,revision:updated.revision}:current);
+            after?.();
+          });
+        }
+        const item=task=>{
+          const primary={ready:['start','Start tracking'],'in-progress':['pause','Pause tracking'],
+            paused:['resume','Resume tracking'],'done-manual':['reopen','Reopen']}[task.state];
+          return h('li',{className:'suv-task',key:task.id},
+            h('div',{className:'suv-task-info'},
+              h('strong',null,titleOf(task.id)),
+              attention(task)?h('span',{className:'suv-muted'},attention(task)):null,
+              task.details.note?h('span',{className:'suv-muted'},'Progress: '+task.details.note.slice(0,160)+(task.details.note.length>160?'…':'')):null),
+            h('div',{className:'suv-row'},
+              h('span',{className:'suv-pill'},statuses[task.state]),
+              primary?button(primary[1],{variant:'ghost',disabled:busy||task.waitingOn.length>0,
+                'aria-label':primary[1]+': '+titleOf(task.id),
+                onClick:()=>act(primary[0],task,()=>taskHeading.current?.focus())}):null,
+              button('Details',{variant:'outline','aria-label':'Details: '+titleOf(task.id),
+                onClick:event=>openEditor(task,event.currentTarget)})));
+        };
         const group=(name,rows)=>rows.length?h('section',{className:'suv-stack',key:name},
           h('h2',null,name),h('ul',{className:'suv-tasks'},...rows.map(item))):null;
+        const taskDetails=()=>editor?h('section',{id:'suv-task-editor',className:'suv-panel suv-stack','aria-label':editor.id?'Task details':'New task',
+          onKeyDown:event=>{if(event.key==='Escape'&&!busy){event.stopPropagation();if(confirmDelete)setConfirmDelete(false);else closeEditor();}}},
+          h('h2',null,editor.id?'Task details':'New task'),
+          selected?h('p',{className:'suv-muted'},statuses[selected.state]+(attention(selected)?' · '+attention(selected):'')):null,
+          editor.id&&!selected?h('p',null,'This task no longer exists. Close these details and refresh the board.'):null,
+          h('form',{className:'suv-stack',onSubmit:event=>{
+            event.preventDefault();
+            if(!editor.title.trim())return;
+            const data={title:editor.title,dependencies:editor.dependencies,details:editor.details};
+            if(editor.id)change('edit',{...data,id:editor.id,revision:editor.revision},result=>{
+              const updated=result.tasks.find(task=>task.id===editor.id);
+              if(updated)setEditor({id:updated.id,title:updated.title,dependencies:updated.dependencies,details:updated.details,revision:updated.revision});
+            });
+            else change('add',data,()=>closeEditor());
+          }},
+            h('label',{className:'suv-field'},'Task title',h('input',{className:'suv-control',ref:titleInput,
+              required:true,'aria-label':'Task title',value:editor.title,disabled:busy,onChange:e=>setEditor({...editor,title:e.target.value}),
+              maxLength:120,placeholder:'e.g. Build the feature'})),
+            ...[['description','Description',3000,'What should be done?'],['acceptance','Acceptance criteria',2000,'How will you know it’s done?'],
+               ['note','Progress notes',1000,'What changed, or what’s holding it up?']].map(([key,label,max,placeholder])=>
+                h('label',{className:'suv-field',key},label,h('textarea',{className:'suv-control','aria-label':label,value:editor.details[key],
+                  disabled:busy,maxLength:max,placeholder,onChange:e=>setEditor({...editor,details:{...editor.details,[key]:e.target.value}})}))),
+            dependencyCandidates.length?h('details',null,h('summary',null,'Wait for another task (optional)'),...dependencyCandidates.map(task=>
+              h('label',{key:task.id,className:'suv-check'},
+                h('input',{type:'checkbox',checked:editor.dependencies.includes(task.id),
+                  disabled:busy||(!editor.dependencies.includes(task.id)&&editor.dependencies.length>=10),
+                  onChange:e=>setEditor({...editor,dependencies:e.target.checked?
+                    [...editor.dependencies,task.id]:editor.dependencies.filter(x=>x!==task.id)})}),titleOf(task.id)))):null,
+            h('div',{className:'suv-row'},
+              button(editor.id?'Save changes':'Save task',{type:'submit',variant:'primary',disabled:busy||!editor.title.trim()||(editor.id&&!selected)}),
+              button(editor.id?'Close details':'Cancel',{disabled:busy,onClick:()=>closeEditor()}))),
+          selected?h('div',{className:'suv-stack'},
+            h('div',{className:'suv-row'},
+              button('Open chat draft',{disabled:busy||!['ready','in-progress'].includes(selected.state),
+                onClick:()=>openDraft(id,taskPrompt(selected))}),
+              button('Mark done',{disabled:busy||selected.state==='done-manual'||selected.waitingOn.length>0,
+                onClick:()=>act('done',selected)}),
+              button('Delete task…',{disabled:busy,onClick:()=>setConfirmDelete(true)})),
+            h('p',{className:'suv-muted'},'Adds the saved brief to the chat draft in this workspace. Nothing is sent until you send it in Harness.'),
+            confirmDelete?h('div',{className:'suv-confirm suv-stack',role:'group','aria-label':'Confirm task deletion'},
+              h('strong',null,'Permanently delete '+selected.title+'?'),
+              h('p',{className:'suv-muted'},'This removes it from Supervisor, not your Harness chats. This can’t be undone.'),
+              h('div',{className:'suv-row'},
+                button('Delete permanently',{variant:'outline',disabled:busy,
+                  onClick:()=>change('delete',{id:selected.id,revision:editor.revision,confirmed:true},()=>closeEditor(true))}),
+                button('Keep task',{disabled:busy,onClick:()=>setConfirmDelete(false)}))):null):null):null;
         return h('section',{className:'suv-grid','aria-label':'Task board'},
           h('div',{className:'suv-row suv-split'},h('h2',{ref:taskHeading,tabIndex:-1},'Tasks'),
-            button('Add task',{ref:addButton,variant:'primary','aria-expanded':adding,'aria-controls':adding?'suv-add-task':undefined,
-              onClick:()=>{if(adding)titleInput.current?.focus();else {setNotice('');setError('');setAdding(true);}}})),
-          adding?h('form',{id:'suv-add-task',className:'suv-panel suv-stack',onKeyDown:event=>{if(event.key==='Escape'&&!busy){event.stopPropagation();closeComposer();}},
-            onSubmit:event=>{event.preventDefault();if(title.trim())change('add',{title,dependencies:deps},closeComposer);}},
-            h('label',{className:'suv-field'},'Task title',h('input',{className:'suv-control',ref:titleInput,
-              required:true,'aria-label':'Task title',value:title,onChange:e=>setTitle(e.target.value),maxLength:120,placeholder:'e.g. Build the feature'})),
-            tasks.length?h('details',null,h('summary',null,'Wait for another task (optional)'),...tasks.map(task=>h('label',{key:task.id,className:'suv-check'},
-              h('input',{type:'checkbox',checked:deps.includes(task.id),disabled:busy||(!deps.includes(task.id)&&deps.length>=10),
-                onChange:e=>setDeps(previous=>e.target.checked?[...previous,task.id]:previous.filter(x=>x!==task.id))}),titleOf(task.id)))):null,
-            h('div',{className:'suv-row'},button('Save task',{type:'submit',variant:'primary',disabled:busy||!title.trim()}),
-              button('Cancel',{disabled:busy,onClick:closeComposer}))):null,
+            button('Add task',{ref:addButton,variant:'primary','aria-expanded':editor?.id===null,'aria-controls':editor?'suv-task-editor':undefined,
+              onClick:event=>{if(editor?.id===null)titleInput.current?.focus();else openEditor(null,event.currentTarget);}})),
+          taskDetails(),
           tasks.length? h('div',{className:'suv-stack'},
             h('p',{className:'suv-muted'},finished.length+' of '+tasks.length+' done'),
             h('progress',{className:'suv-progress',max:tasks.length,value:finished.length,'aria-label':'Tasks done'}),
             h('p',{className:'suv-next'},visible.next?h('span',null,h('strong',null,'Up next: '),titleOf(visible.next)):
-              waiting.length?'No task is ready yet. Check what each task is waiting for.':'All tasks are done.')) :
+              finished.length===tasks.length?'All tasks are done.':'No task is ready to start.')) :
             h('div',{className:'suv-panel suv-stack'},h('strong',null,'No tasks yet'),h('p',{className:'suv-muted'},'Add the first piece of work you want to track.')),
-          group('Ready to work on',ready),group('Waiting',waiting),
+          group('In progress',doing),group('Ready to work on',ready),group('Paused',paused),group('Waiting',waiting),
           finished.length?h('details',null,h('summary',null,'Done ('+finished.length+')'),h('ul',{className:'suv-tasks'},...finished.map(item))):null);
       }
       function settings(){
@@ -231,7 +311,7 @@ window.__ModuleLoader__.load({
         h('div',{className:'suv-inner'},
           h('header',{className:'suv-stack'},
             h('div',{className:'suv-header'},h('h1',null,'Supervisor'),h('span',{className:'suv-pill'},'Manual tracking')),
-            h('p',{className:'suv-muted'},'Track work in a workspace. Marking a task done won’t run an agent or check its work.'),
+            h('p',{className:'suv-muted'},'Track task progress here. Open a chat draft when you’re ready to work with an agent.'),
             h('div',{className:'suv-row'},
               h('label',{className:'suv-field'},'Workspace',h('select',{className:'suv-control','aria-label':'Workspace',value:id,onChange:select,disabled:!workspaces?.length},
                 workspaces?.length?workspaces.map(w=>option(w.id,w.title)):option('',workspaces?'No registered workspaces':'Loading workspaces…'))))),
@@ -251,9 +331,10 @@ window.__ModuleLoader__.load({
     }
 
     function apply(ctx){
-      ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key},Panel));
+      ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key,inject:()=>({openDraft:(workspace,prompt)=>
+        ctx.uiWorkspace.startSession(workspace,{prompt,whenDraftExists:'append'})})},Panel));
       ctx.slots.inject('sidebar.panellist',()=>ctx.slots.register({name:'sidebar.panellist',id:key,order:8,label:'Supervisor'},icon));
     }
-    return {apply,inject:['slots']};
+    return {apply,inject:['slots','uiWorkspace']};
   },
 });

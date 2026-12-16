@@ -1,11 +1,13 @@
-import { BoardRejection, roles, taskId } from './board.mjs';
-import { nextTask } from '../domain/tasks.mjs';
+import { BoardRejection, roles, taskId, emptyDetails, nextBoardTask } from './board.mjs';
 
 export const apiPath='/api/development-supervisor';
-const maxBody=4096;
+const maxBody=24576;
 const known=(value,keys)=>value!==null && typeof value==='object' && !Array.isArray(value) &&
   Object.keys(value).length===keys.length && keys.every(key=>Object.hasOwn(value,key));
 const validId=value=>typeof value==='string' && value.length>0 && value.length<=256 && !/[\x00-\x1f\x7f]/.test(value);
+const taskRef=body=>typeof body.id==='string' && taskId.test(body.id);
+const revisionToken=body=>body.revision===null || (typeof body.revision==='string' &&
+  /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(body.revision));
 const sameRoute=(a,b)=>a?.provider===b?.provider && a?.model===b?.model;
 const json=(value,status=200)=>Response.json(value,{status,headers:{
   'cache-control':'no-store','x-content-type-options':'nosniff',
@@ -15,10 +17,14 @@ const fail=(status,error)=>json({error},status);
 function project(board,id) {
   const tasks=board.read(id);
   const completed=new Set(tasks.filter(t=>t.status==='done').map(t=>t.id));
-  const next=nextTask(tasks.map(t=>({...t,status:t.status==='done'?'accepted':'pending'})))??null;
+  const next=nextBoardTask(tasks)??null;
   return {mode:'manual', workspace:id, next, routes:board.preferences(id),
-    tasks:tasks.map(({id,title,dependencies,status})=>({id,title,dependencies,state:
-      status==='done'?'done-manual':dependencies.every(d=>completed.has(d))?'ready':'blocked'}))};
+    tasks:tasks.map(({id,title,dependencies,status,details,revision,updatedAt})=>({
+      id,title,dependencies,revision:revision??null,updatedAt:updatedAt??null,details:details??emptyDetails,
+      waitingOn:dependencies.filter(d=>!completed.has(d)),
+      state:status==='done'?'done-manual':status==='paused'||status==='in-progress'?status:
+        dependencies.every(d=>completed.has(d))?'ready':'blocked',
+    }))};
 }
 
 async function parseBody(request) {
@@ -100,12 +106,22 @@ export function createSupervisorApi({board,registry,catalog,activity}) {
       const id=body.workspace;
       if (!workspace(id)) return fail(404,'This Harness workspace is not registered.');
       let message;
-      if (body.action==='add' && (known(body,['action','workspace','id','title','dependencies']) ||
-          known(body,['action','workspace','title','dependencies']))){
-        message=board.add(id,body.id,body.title,body.dependencies);
-      } else if (['done','reopen'].includes(body.action) && known(body,['action','workspace','id']) &&
-          typeof body.id==='string' && taskId.test(body.id)){
-        message=body.action==='done'?board.done(id,body.id):board.reopen(id,body.id);
+      if (body.action==='add' && [
+          ['action','workspace','id','title','dependencies'],
+          ['action','workspace','title','dependencies'],
+          ['action','workspace','title','dependencies','details'],
+        ].some(keys=>known(body,keys))){
+        message=board.add(id,body.id,body.title,body.dependencies,body.details);
+      } else if (body.action==='edit' && known(body,['action','workspace','id','revision','title','dependencies','details']) &&
+          taskRef(body) && revisionToken(body)){
+        message=board.edit(id,body.id,body.revision,body.title,body.dependencies,body.details);
+      } else if (['start','pause','resume','done','reopen'].includes(body.action) && taskRef(body) &&
+          ((known(body,['action','workspace','id','revision']) && revisionToken(body)) ||
+          (['done','reopen'].includes(body.action)&&known(body,['action','workspace','id'])))){
+        message=board.transition(id,body.id,body.action,body.revision);
+      } else if (body.action==='delete' && known(body,['action','workspace','id','revision','confirmed']) &&
+          taskRef(body) && revisionToken(body) && body.confirmed===true){
+        message=board.transition(id,body.id,'delete',body.revision);
       } else if (body.action==='route' && known(body,['action','workspace','role','route']) && roles.includes(body.role)){
         const route=body.route;
         if (route!==null){

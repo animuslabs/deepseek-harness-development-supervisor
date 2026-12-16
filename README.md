@@ -2,7 +2,7 @@
 
 Development Supervisor is a native Harness Web plugin for tracking work and preparing workspace-specific model assignments. Automated planning, dispatch and verification are future milestones.
 
-**Status: the 0.2.1 Harness Web pilot has a native Supervisor panel.** Work tracking is manual. Automatic dispatch, independent verification, subscriptions and Electron Desktop are not qualified.
+**Status: the 0.3.0 Harness Web pilot has a native Supervisor panel.** Work tracking is manual. Automatic dispatch, independent verification, subscriptions and Electron Desktop are not qualified.
 
 ## Start here
 - [Engineering specification v2](DEVELOPMENT-PLAN.md)
@@ -22,7 +22,9 @@ Run `node --test` with Node.js 22.13+ for the dependency-free bootstrap checks. 
 
 Open **Supervisor** in the Harness Web sidebar and select a registered workspace.
 
-- **Task board:** choose **Add task**, enter a title, and save. The board creates the ID for you. Use **Wait for another task** only when you need a dependency. **Up next** shows the next ready task by title. Mark work done manually; reopen finished tasks from **Done**. A completed dependent must be reopened before its prerequisite.
+- **Add a task:** enter a title, description, what counts as done, and optional prerequisites.
+- **Start tracking → Pause tracking → Resume tracking:** update the task’s manual status without changing any running agent. Use **Details** to edit the brief and progress notes, mark it done, or delete it. Deletion requires confirmation and is refused for active tracking or when another task depends on it.
+- **Open chat draft:** add the saved brief to the native Harness draft for this workspace. Review it, choose a model in Harness if needed, and send it yourself. A task marked **In progress** is not proof of an agent run. Use the chat’s own controls to stop an active turn.
 - Under **Models and activity → Model settings**, load the live Harness model catalog, and save Controller, Developer, Reviewer, and Verifier preferences for this workspace. Saving is configuration only: no model is started and the Harness default is unchanged.
 - Under **Models and activity → Harness activity**, check reported agent turns, subagents, jobs and schedules in the selected workspace. These are native Harness signals, not Supervisor-owned runs. The snapshot reports how many sessions it checked.
 
@@ -33,7 +35,7 @@ The same board is available in chat. Open a chat in a registered workspace and u
 - `/supervisor add review after:design Review the design` adds a dependency.
 - `/supervisor done design` records manual completion. It does not claim verification.
 
-The board is scoped to the owning Harness workspace and survives host restart. The command does not create agent turns, make provider calls, handle credentials or execute shell commands. The 0.2.1 package uses the same storage schema as 0.2.0 and preserves compatible 0.1.0 boards in the same profile. Test upgrades first in a disposable profile. See [Web panel evidence](docs/evidence/web-panel.md) and [0.2.1 usability checks](docs/evidence/web-ux-0.2.1.md) for what was exercised.
+The board is scoped to the owning Harness workspace and survives host restart. The command does not create agent turns, make provider calls, handle credentials or execute shell commands. The 0.3.0 package keeps the same storage schema and existing boards in the same profile. Older records open with empty detail fields. Test upgrades first in a disposable profile. See [Web panel evidence](docs/evidence/web-panel.md) and [0.3.0 task lifecycle checks](docs/evidence/web-task-lifecycle.md) for what was exercised.
 
 ### Complex goals
 

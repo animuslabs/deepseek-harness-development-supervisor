@@ -1,12 +1,48 @@
+import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { closeSync, lstatSync, mkdirSync, openSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { nextTask } from '../domain/tasks.mjs';
+import { nextTask, validateTasks } from '../domain/tasks.mjs';
 
 export const taskId = /^[a-z][a-z0-9-]{0,31}$/;
 export const roles = Object.freeze(['controller','developer','reviewer','verifier']);
 export class BoardRejection extends Error {}
 const rejected = message => { throw new BoardRejection(message); };
+
+const detailLimits = {description:3000,acceptance:2000,note:1000};
+export const emptyDetails = Object.freeze({description:'',acceptance:'',note:''});
+const normalizedDetails = input => {
+  if (!input || typeof input!=='object' || Array.isArray(input) ||
+      Object.keys(input).length!==3 || Object.keys(detailLimits).some(key=>!Object.hasOwn(input,key))) {
+    rejected('Enter task details as plain text.');
+  }
+  return Object.fromEntries(Object.entries(detailLimits).map(([field,limit])=>{
+    const value=input[field];
+    if(typeof value!=='string'||value.length>limit||/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value)) rejected('One of the task details is too long or contains unsupported characters.');
+    return [field,value.trim()];
+  }));
+};
+function validateTitle(title){
+  if (typeof title!=='string' || !title.trim() || title.length>120 || /[\x00-\x1f\x7f]/.test(title)) {
+    rejected('Enter a task title of 1–120 characters.');
+  }
+}
+function checkDependencies(tasks,dependencies){
+  if (!Array.isArray(dependencies) || dependencies.length>10 || new Set(dependencies).size!==dependencies.length ||
+      dependencies.some(dep=>!tasks.some(task=>task.id===dep))) rejected('Choose up to 10 existing prerequisites.');
+}
+function checkRevision(task,revision){
+  if(revision!==undefined&&(task.revision??null)!==revision) rejected('This task changed. Refresh the board and try again.');
+}
+function touch(task){
+  task.revision=randomUUID();
+  task.updatedAt=new Date().toISOString();
+}
+function needsWork(tasks,task){
+  return task.dependencies.some(dep=>!tasks.some(t=>t.id===dep&&t.status==='done'));
+}
+const mapTask = t=>({...t,status:t.status==='done'?'accepted':t.status==='pending'?'pending':'blocked'});
+export const nextBoardTask=tasks=>nextTask(tasks.map(mapTask));
 
 export class Board {
   #db;
@@ -50,10 +86,9 @@ export class Board {
       throw error;
     }
   }
-  add(workspace,id,title,dependencies=[]) {
-    if (typeof title !== 'string' || !title.trim() || title.length > 120 || /[\x00-\x1f\x7f]/.test(title)) {
-      rejected('Enter a task title of 1–120 characters.');
-    }
+  add(workspace,id,title,dependencies=[],details=emptyDetails) {
+    validateTitle(title);
+    const fields=normalizedDetails(details);
     if (id!==undefined && (typeof id!=='string' || !taskId.test(id))) rejected('Use a lowercase task ID.');
     return this.#change(workspace,tasks=>{
       if (tasks.length>=100) rejected('This workspace already has 100 tasks.');
@@ -68,33 +103,75 @@ export class Board {
           id=base.slice(0,32-suffix.length).replace(/-+$/,'')+suffix;
         }
       } else if (used.has(id)) rejected('That task ID already exists here.');
-      if (!Array.isArray(dependencies) || dependencies.length>10 || new Set(dependencies).size!==dependencies.length ||
-          dependencies.some(dep=>!tasks.some(task=>task.id===dep))) rejected('Use up to 10 distinct existing dependency IDs.');
-      tasks.push({id,title:title.trim(),dependencies,status:'pending'});
+      checkDependencies(tasks,dependencies);
+      const task={id,title:title.trim(),dependencies,status:'pending',details:fields};
+      touch(task);
+      tasks.push(task);
       return automatic?'Task added.':`Added ${id}.`;
     });
   }
-  done(workspace,id) {
+  edit(workspace,id,revision,title,dependencies,details) {
+    validateTitle(title);
+    const fields=normalizedDetails(details);
     return this.#change(workspace,tasks=>{
-      const task=tasks.find(task=>task.id===id);
-      if (!task) rejected('That task does not exist in this workspace.');
-      if (task.status==='done') return `${id} is already marked done manually.`;
-      if (task.dependencies.some(dep=>!tasks.some(t=>t.id===dep&&t.status==='done'))) rejected('Finish this task’s dependencies first.');
-      task.status='done';
-      return `Marked ${id} done manually. No verification ran.`;
+      const task=tasks.find(t=>t.id===id);
+      if(!task) rejected('That task does not exist in this workspace.');
+      checkRevision(task,revision);
+      checkDependencies(tasks,dependencies);
+      Object.assign(task,{title:title.trim(),dependencies,details:fields});
+      try { validateTasks(tasks.map(mapTask)); } catch { rejected('These prerequisites would create a dependency loop.'); }
+      if(['done','in-progress'].includes(task.status)&&needsWork(tasks,task)) rejected('Pause or reopen this task before giving it unfinished prerequisites.');
+      touch(task);
+      return 'Task saved.';
     });
   }
-  reopen(workspace,id) {
+  transition(workspace,id,action,revision) {
     return this.#change(workspace,tasks=>{
       const task=tasks.find(task=>task.id===id);
-      if (!task) rejected('That task does not exist in this workspace.');
-      if (tasks.some(row=>row.status==='done'&&row.dependencies.includes(id))) {
-        rejected('Reopen completed dependent tasks first.');
+      if(!task) rejected('That task does not exist in this workspace.');
+      checkRevision(task,revision);
+      switch(action){
+        case 'start':
+          if(task.status!=='pending') rejected('Only a ready task can be started.');
+          if(needsWork(tasks,task)) rejected('Finish this task’s prerequisites first.');
+          task.status='in-progress';
+          break;
+        case 'pause':
+          if(task.status!=='in-progress') rejected('Only an in-progress task can be paused.');
+          task.status='paused';
+          break;
+        case 'resume':
+          if(task.status!=='paused') rejected('Only a paused task can be resumed.');
+          if(needsWork(tasks,task)) rejected('Finish this task’s prerequisites first.');
+          task.status='in-progress';
+          break;
+        case 'done':
+          if(task.status==='done') return `${id} is already marked done manually.`;
+          if(needsWork(tasks,task)) rejected('Finish this task’s dependencies first.');
+          task.status='done';
+          break;
+        case 'reopen':
+          if(tasks.some(row=>['done','in-progress'].includes(row.status)&&row.dependencies.includes(id))) {
+            rejected('Reopen completed dependent tasks first, or pause dependent work that has started.');
+          }
+          task.status='pending';
+          break;
+        case 'delete':
+          if(task.status==='in-progress') rejected('Pause tracking before deleting this task.');
+          if(tasks.some(row=>row.dependencies.includes(id))) rejected('Another task is waiting on this one. Remove the dependency from that task first.');
+          tasks.splice(tasks.indexOf(task),1);
+          return 'Task deleted.';
+        default:
+          rejected('Unknown task action.');
       }
-      task.status='pending';
-      return `Reopened ${id}.`;
+      touch(task);
+      return {start:'Tracking started. No agent was launched.',pause:'Tracking paused. Harness chats were not stopped.',
+        resume:'Tracking resumed. No agent was launched.',done:`Marked ${id} done manually. No verification ran.`,
+        reopen:`Reopened ${id}.`}[action];
     });
   }
+  done(workspace,id) { return this.transition(workspace,id,'done'); }
+  reopen(workspace,id) { return this.transition(workspace,id,'reopen'); }
   preferences(workspace) {
     return Object.fromEntries(this.#db.prepare('SELECT role,provider,model FROM workspace_routes WHERE workspace = ? ORDER BY role')
       .all(workspace).map(({role,provider,model})=>[role,{provider,model}]));
@@ -110,9 +187,9 @@ export class Board {
 
 export function boardText(tasks) {
   if (!tasks.length) return 'No tasks yet. Use /supervisor add <id> <title>.';
-  const next=nextTask(tasks.map(t=>({...t,status:t.status==='done'?'accepted':'pending'})));
+  const next=nextBoardTask(tasks);
   return [
-    ...tasks.map(t=>`${t.status==='done'?'done (manual)':'pending'} | ${t.id} | ${t.title}${t.dependencies.length?' | after '+t.dependencies.join(', '):''}`),
+    ...tasks.map(t=>`${t.status==='done'?'done (manual)':t.status} | ${t.id} | ${t.title}${t.dependencies.length?' | after '+t.dependencies.join(', '):''}`),
     next ? 'Next unblocked task: '+next : 'No pending task is unblocked.',
   ].join('\n');
 }
