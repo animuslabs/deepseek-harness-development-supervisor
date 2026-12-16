@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { Board, BoardRejection, boardText, taskId } from './board.mjs';
 
+import { createTaskRuns } from './task-runs.mjs';
 import { createTaskChats } from './task-chats.mjs';
 import { apiPath, createSupervisorApi } from './api.mjs';
 
@@ -44,16 +45,25 @@ export function handler(registry,board,{agent,rawInput='',signal}) {
 export function apply(ctx,config) {
   const board=new Board(config?.stateDir);
   ctx.effect(()=>()=>board.close());
-  ctx.inject(['connection','modelController','sessionController','agents'], scope=>{
+  ctx.inject(['connection','modelController','sessionController','agents','llm'], scope=>{
     const chats=createTaskChats({board,registry:scope.workspaceRegistry,
       workspaceFor:agent=>workspaceFor(scope.workspaceRegistry,agent),
       controller:scope.sessionController,agentFor:id=>scope.agents.get(id),
       isArchived:id=>scope.workspaceRegistry.archivedSessionIds.includes(id),
     });
+    const runs=createTaskRuns({board,chats,workspaceFor:agent=>workspaceFor(scope.workspaceRegistry,agent),
+      agentFor:id=>scope.agents.get(id), controller:scope.sessionController,
+      catalog:()=>scope.modelController.catalog(),resolveRoute:(selection,signal)=>scope.llm.resolveCallConfig(selection,signal),
+    });
+    scope.on('agent/inbox/claimed',({agent,message,turn})=>runs.observeClaim(agent,message,turn));
+    scope.on('agent/pre-step',({agent,turn,modelSelection},next)=>runs.allowStep(agent,turn,modelSelection)?
+      next():Promise.resolve({kind:'reject'}));
+    scope.on('session/event',(session,event)=>runs.observeEvent(session,event));
+    scope.on('agent/disposed',({agent})=>runs.observeDisposal(agent));
     scope.connection.fetch.register({
       path:apiPath, methods:['GET','POST'], requestBody:'streaming',
       fetch:createSupervisorApi({
-        board,registry:scope.workspaceRegistry,chats,catalog:()=>scope.modelController.catalog(),
+        board,registry:scope.workspaceRegistry,chats,runs,catalog:()=>scope.modelController.catalog(),
         activity:sessionId=>scope.waterfall('workspace/session-activity',{sessionId},()=>Promise.resolve([])),
       }),
     });

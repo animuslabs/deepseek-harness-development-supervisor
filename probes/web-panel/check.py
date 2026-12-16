@@ -7,13 +7,24 @@ class FixtureModel(http.server.BaseHTTPRequestHandler):
         pass
     def do_POST(self):
         message=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        if self.path!='/v1/chat/completions' or message.get('model')!='panel-model':
+        model=message.get('model')
+        if self.path!='/v1/chat/completions' or model not in ('panel-model','approved-dev'):
             self.send_error(400)
             return
         with (self.server.root/'fixture-model-calls.log').open('a') as log:
-            log.write('panel-model\n')
-        # Hold the only response while the test cancels the real native agent turn.
-        self.server.release.wait(timeout=30)
+            log.write(model+'\n')
+        if any('Stop this fixture' in str(item.get('content')) for item in message.get('messages',[]) if item.get('role')=='user'):
+            self.server.release.wait(timeout=30)
+            return
+        base={'id':'fixture-local','object':'chat.completion.chunk','created':1,'model':model}
+        events=[{**base,'choices':[{'index':0,'delta':{'role':'assistant','content':'Fixture completed. No verification ran.'},'finish_reason':None}]},
+            {**base,'choices':[{'index':0,'delta':{},'finish_reason':'stop'}],'usage':{'prompt_tokens':1,'completion_tokens':1,'total_tokens':2}}]
+        body=(''.join('data: '+json.dumps(event)+'\n\n' for event in events)+'data: [DONE]\n\n').encode()
+        self.send_response(200)
+        self.send_header('Content-Type','text/event-stream')
+        self.send_header('Content-Length',str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
 def run(root, model_port):
     root=root.resolve()
@@ -42,7 +53,7 @@ def run(root, model_port):
         {'insert':[{'id':'panel-fixture-model','name':'@deepseek-ai/dsh-llm-pi-ai/provider',
              'config':{'provider':'panel-local','displayName':'Fixture Local','api':'openai-completions',
                 'apiKeyEnv':'SUPERVISOR_FIXTURE_TOKEN','baseURL':f'http://127.0.0.1:{model_port}/v1','retryPolicy':{'mode':'normal','maxRetries':0},
-                'models':[{'id':'panel-model','contextWindow':8192,'maxTokens':512}]}},
+                'models':[{'id':m,'contextWindow':8192,'maxTokens':512} for m in ['panel-model','approved-dev']]}},
              {'id':'panel-fixture-workspaces','name':'./fixture.mjs'}]}]
     overlay=root/'fixture.yml'
     overlay.write_text(json.dumps(profile_overlay))
@@ -88,7 +99,7 @@ if __name__=='__main__':
             try:
                 run(server.root,server.server_address[1])
                 calls=(server.root/'fixture-model-calls.log').read_text().splitlines()
-                assert calls==['panel-model'],f'Unexpected fixture request count: {len(calls)}'
+                assert calls==['approved-dev','approved-dev'],f'Unexpected fixture request count: {len(calls)}'
             finally:
                 server.release.set()
                 server.shutdown()

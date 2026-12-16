@@ -41,7 +41,7 @@ function touch(task){
 function needsWork(tasks,task){
   return task.dependencies.some(dep=>!tasks.some(t=>t.id===dep&&t.status==='done'));
 }
-const mapTask = t=>({...t,status:t.status==='done'?'accepted':t.status==='pending'?'pending':'blocked'});
+const mapTask = t=>({...t,status:t.status==='done'?'accepted':t.status==='pending'&&!t.run?'pending':'blocked'});
 export const nextBoardTask=tasks=>nextTask(tasks.map(mapTask));
 
 export class Board {
@@ -130,6 +130,9 @@ export class Board {
       const task=tasks.find(task=>task.id===id);
       if(!task) rejected('That task does not exist in this workspace.');
       checkRevision(task,revision);
+      if(['starting','running'].includes(task.run?.phase) && ['done','delete','start','pause','resume','reopen'].includes(action)) {
+        rejected('The linked agent turn has not settled yet. Check its chat before changing the task status.');
+      }
       switch(action){
         case 'start':
           if(task.status!=='pending') rejected('Only a ready task can be started.');
@@ -172,6 +175,30 @@ export class Board {
   }
   done(workspace,id) { return this.transition(workspace,id,'done'); }
   reopen(workspace,id) { return this.transition(workspace,id,'reopen'); }
+  reserveRun(workspace,id,revision,run){
+    return this.#change(workspace,tasks=>{
+      const task=tasks.find(t=>t.id===id);
+      if(!task)rejected('This task no longer exists.');
+      checkRevision(task,revision);
+      if(task.run)rejected('This task already has an agent attempt. Continue in its linked chat.');
+      if(!['pending','in-progress'].includes(task.status)||needsWork(tasks,task))rejected('Only a ready or in-progress task can run.');
+      if(task.chatId!==run.sessionId)rejected('This task is not linked to that chat.');
+      task.run={...run,phase:'starting',startedAt:new Date().toISOString()};
+      touch(task);
+      return task.revision;
+    });
+  }
+  updateRun(workspace,id,requestId,phase){
+    return this.#change(workspace,tasks=>{
+      const task=tasks.find(t=>t.id===id);
+      if(!task||task.run?.requestId!==requestId||!['starting','running'].includes(task.run.phase))return false;
+      if(task.run.phase===phase)return false;
+      task.run.phase=phase;
+      if(phase!=='running')task.run.settledAt=new Date().toISOString();
+      touch(task);
+      return true;
+    });
+  }
   linkChat(workspace,id,revision,sessionId){
     return this.#change(workspace,tasks=>{
       const task=tasks.find(t=>t.id===id);
@@ -181,6 +208,7 @@ export class Board {
       if(tasks.some(other=>other.chatId===sessionId))rejected('That chat is already linked to another task.');
       task.chatId=sessionId;
       touch(task);
+      return task.revision;
     });
   }
   preferences(workspace) {

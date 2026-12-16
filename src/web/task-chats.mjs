@@ -30,7 +30,7 @@ export function createTaskChats({board,registry,workspaceFor,controller,agentFor
       if((task.revision??null)!==revision)reject('This task changed. Refresh the board and try again.');
       if(task.chatId){
         if(status(workspace,task.chatId)==='unavailable')reject('The linked chat is no longer available in this workspace.');
-        return {sessionId:task.chatId,created:false};
+        return {sessionId:task.chatId,created:false,revision:task.revision??null};
       }
       if(!['pending','in-progress'].includes(task.status)||task.dependencies.some(dep=>taskFor(workspace,dep)?.status!=='done')){
         reject('Finish prerequisites or resume tracking before creating a task chat.');
@@ -42,14 +42,15 @@ export function createTaskChats({board,registry,workspaceFor,controller,agentFor
       try {
         const {sessionId}=await controller.create({workspaceId:workspace});
         if(typeof sessionId!=='string'||!member(workspace,sessionId))reject('Harness didn’t attach the new chat to this workspace.');
-        board.linkChat(workspace,id,revision,sessionId);
-        return {sessionId,created:true};
+        const chatRevision=board.linkChat(workspace,id,revision,sessionId);
+        return {sessionId,created:true,revision:chatRevision};
       } finally {creating.delete(key);}
     },
     isRunning(workspace,task){return !!task.chatId&&status(workspace,task.chatId)==='running';},
     stop(workspace,id,revision){
       const task=taskFor(workspace,id);
       if(!task||(task.revision??null)!==revision)reject('This task changed. Refresh the board and try again.');
+      if(task.run?.phase==='starting')reject('The submitted turn is still starting. Wait for Agent running, or check the linked chat.');
       if(!task.chatId||status(workspace,task.chatId)!=='running'){
         reject('No active turn found in this task’s linked chat.');
       }

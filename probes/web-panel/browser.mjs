@@ -43,6 +43,11 @@ try {
   const settings=page.locator('.suv').getByRole('button',{name:'Settings',exact:true});
   const settingsCard=page.getByRole('region',{name:'Supervisor settings',exact:true});
   await page.getByRole('heading',{name:'Workspace overview',exact:true}).waitFor();
+  const manualMenu=task=>page.locator('summary[aria-label="Manual tracking: '+task+'"]');
+  const manual=async(action,task)=>{
+    await manualMenu(task).click();
+    await page.getByRole('button',{name:action+': '+task,exact:true}).click();
+  };
   if(mode==='first'){
     await exact('No tasks yet').waitFor();
     assert.equal(await settingsCard.isVisible(),false);
@@ -71,9 +76,9 @@ try {
     assert.equal(await page.getByRole('button',{name:'Details: Build the feature',exact:true}).count(),0);
     await page.getByLabel('Filter task status').selectOption('all');
     assert.equal(await page.getByRole('button',{name:'Start tracking: Review the changes',exact:true}).count(),0);
-    await page.getByRole('button',{name:'Start tracking: Build the feature',exact:true}).click();
-    await page.getByRole('button',{name:'Pause tracking: Build the feature',exact:true}).click();
-    await page.getByRole('button',{name:'Resume tracking: Build the feature',exact:true}).click();
+    await manual('Start tracking','Build the feature');
+    await manual('Pause tracking','Build the feature');
+    await manual('Resume tracking','Build the feature');
     await page.getByRole('button',{name:'Details: Build the feature',exact:true}).click();
     assert.equal(await page.getByRole('textbox',{name:'Acceptance criteria'}).inputValue(),'The offline suite passes.');
     await page.getByRole('textbox',{name:'Progress notes'}).fill('Implementation ready for review.');
@@ -89,7 +94,7 @@ try {
     await exact('Up next: Review the changes').waitFor();
     await page.getByRole('button',{name:'Close details',exact:true}).click();
     await exact('Done (1)').click();
-    await page.getByRole('button',{name:'Reopen: Build the feature',exact:true}).click();
+    await manual('Reopen','Build the feature');
     await exact('Waiting for: Build the feature').waitFor();
     await page.getByRole('button',{name:'Details: Build the feature',exact:true}).click();
     await page.getByRole('button',{name:'Mark done',exact:true}).click();
@@ -98,13 +103,13 @@ try {
     await add.click();
     await title.fill('Pause this independent task');
     await page.getByRole('button',{name:'Save task',exact:true}).click();
-    await page.getByRole('button',{name:'Start tracking: Pause this independent task',exact:true}).click();
-    await page.getByRole('button',{name:'Pause tracking: Pause this independent task',exact:true}).click();
-    await page.getByRole('button',{name:'Resume tracking: Pause this independent task',exact:true}).waitFor();
+    await manual('Start tracking','Pause this independent task');
+    await manual('Pause tracking','Pause this independent task');
+    await manualMenu('Pause this independent task').waitFor();
     await settings.focus();
     await page.keyboard.press('Enter');
     await settingsCard.waitFor();
-    assert.equal(await settingsCard.getByRole('heading',{name:'Supervisor settings'}).evaluate(e=>e===document.activeElement),true);
+    await page.waitForFunction(()=>document.activeElement?.id==='suv-settings-title');
     await settingsCard.getByText('Workspace: Supervisor Alpha',{exact:true}).waitFor();
     await page.getByLabel('Controller model').selectOption({value:JSON.stringify(['panel-local','panel-model'])});
     await exact('Preference saved. No model was started.').waitFor();
@@ -129,13 +134,15 @@ try {
     await exact('No tasks yet').waitFor();
   } else {
     await exact('Up next: Review the changes').waitFor();
-    await page.getByRole('button',{name:'Resume tracking: Pause this independent task',exact:true}).waitFor();
+    await manualMenu('Pause this independent task').waitFor();
     await settings.click();
     await settingsCard.waitFor();
     assert.equal(await page.getByLabel('Controller model').inputValue(),JSON.stringify(['panel-local','panel-model']));
     await page.getByRole('button',{name:'Clear controller'}).click();
     await exact('Preference saved. No model was started.').waitFor();
     assert.equal(await page.getByLabel('Controller model').inputValue(),'');
+    await page.getByLabel('Developer model').selectOption({value:JSON.stringify(['panel-local','approved-dev'])});
+    await exact('Preference saved. No model was started.').waitFor();
     await page.getByRole('button',{name:'Close settings',exact:true}).click();
     await page.getByRole('button',{name:'Details: Review the changes',exact:true}).click();
     assert.equal(await page.getByRole('textbox',{name:'Description'}).inputValue(),'Inspect the result, without sending anything.');
@@ -151,19 +158,42 @@ try {
     assert.equal((await composer.innerText()).split('Task: Review the changes').length,2);
     const calls=join(process.env.SUPERVISOR_PROBE_ROOT,'fixture-model-calls.log');
     assert.equal(existsSync(calls),false);
-    await page.getByRole('button',{name:'Send message',exact:true}).click();
-    for(let i=0;i<60&&!existsSync(calls);i++)await new Promise(resolve=>setTimeout(resolve,125));
-    assert.equal(readFileSync(calls,'utf8').trim(),'panel-model');
     await page.getByRole('button',{name:'Supervisor',exact:true}).click();
-    await exact('Agent working: Review the changes').waitFor();
-    await page.getByRole('button',{name:'Details: Review the changes',exact:true}).click();
-    await page.getByRole('button',{name:'Stop agent turn…',exact:true}).click();
+    const run=task=>page.getByRole('button',{name:'Run task: '+task,exact:true});
+    const preview=page.getByRole('region',{name:'Review before running',exact:true});
+    await run('Review the changes').click();
+    await preview.waitFor();
+    assert.ok((await preview.innerText()).includes('panel-local / approved-dev'));
+    assert.match(await preview.innerText(),/Inspect the result, without sending anything/);
+    assert.equal(existsSync(calls),false);
+    if(process.env.SUPERVISOR_SCREENSHOTS) await preview.screenshot({path:process.env.SUPERVISOR_SCREENSHOTS+'/run-preview.png'});
+    await page.getByRole('button',{name:'Cancel run preview'}).click();
+    await preview.waitFor({state:'hidden'});
+    assert.equal(existsSync(calls),false);
+    await run('Review the changes').click();
+    await page.getByRole('button',{name:'Confirm and run',exact:true}).click();
+    try {await exact('Ready for review: Review the changes').waitFor({timeout:15000});}
+    catch {
+      const current=await page.locator('.suv').innerText().catch(()=>'');
+      throw Error('Run did not reach review: '+current.slice(0,2000));
+    }
+    assert.equal(readFileSync(calls,'utf8').trim(),'approved-dev');
+    assert.equal(await run('Review the changes').count(),0);
+    await settings.click();
+    await settingsCard.getByText('Current Harness default: Fixture Local / panel-model',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Close settings',exact:true}).click();
+    await add.click();
+    await title.fill('Stop this fixture');
+    await page.getByRole('button',{name:'Save task',exact:true}).click();
+    await run('Stop this fixture').click();
+    await page.getByRole('button',{name:'Confirm and run',exact:true}).click();
+    await exact('Agent working: Stop this fixture').waitFor({timeout:15000});
+    await page.getByRole('button',{name:'Stop agent: Stop this fixture',exact:true}).click();
     await page.getByRole('button',{name:'Keep running',exact:true}).click();
-    await exact('Agent working: Review the changes').waitFor();
+    await exact('Agent working: Stop this fixture').waitFor();
     await page.getByRole('button',{name:'Stop agent turn…',exact:true}).click();
     await page.getByRole('button',{name:'Stop current turn',exact:true}).click();
-    await page.getByText('Stop requested in the linked Harness chat.',{exact:false}).waitFor();
-    await exact('Up next: Review the changes').waitFor();
+    await exact('Agent stopped').first().waitFor({timeout:15000});
     await page.getByRole('button',{name:'Close details',exact:true}).click();
     await add.click();
     await title.fill('Delete this fixture task');
@@ -190,5 +220,5 @@ try {
     if(process.env.SUPERVISOR_SCREENSHOTS) await page.locator('.suv').screenshot({path:process.env.SUPERVISOR_SCREENSHOTS+'/mobile.png',animations:'disabled'});
   }
   assert.deepEqual(errors,[]);
-  console.log(mode==='first'?'Browser task details, settings card, keyboard focus and per-workspace isolation: PASS':'Browser settings persistence, linked turn cancellation and mobile layout: PASS');
+  console.log(mode==='first'?'Browser task details, settings card, keyboard focus and per-workspace isolation: PASS':'Browser confirmed single-turn run, correct model, review gate, actual stop and mobile layout: PASS');
 } finally {await browser.close();}

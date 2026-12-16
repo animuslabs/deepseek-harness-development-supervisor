@@ -14,17 +14,17 @@ const json=(value,status=200)=>Response.json(value,{status,headers:{
 }});
 const fail=(status,error)=>json({error},status);
 
-function project(board,id) {
+function project(board,id,runs) {
   const tasks=board.read(id);
   const completed=new Set(tasks.filter(t=>t.status==='done').map(t=>t.id));
   const next=nextBoardTask(tasks)??null;
   return {mode:'manual', workspace:id, next, routes:board.preferences(id),
-    tasks:tasks.map(({id,title,dependencies,status,details,revision,updatedAt,chatId})=>({
-      id,title,dependencies,chatLinked:!!chatId,revision:revision??null,updatedAt:updatedAt??null,details:details??emptyDetails,
+    tasks:tasks.map(task=>{const {id,title,dependencies,status,details,revision,updatedAt,chatId}=task;return {
+      id,title,dependencies,run:runs?.state(task)??null,chatLinked:!!chatId,revision:revision??null,updatedAt:updatedAt??null,details:details??emptyDetails,
       waitingOn:dependencies.filter(d=>!completed.has(d)),
       state:status==='done'?'done-manual':status==='paused'||status==='in-progress'?status:
         dependencies.every(d=>completed.has(d))?'ready':'blocked',
-    }))};
+    };})};
 }
 
 async function parseBody(request) {
@@ -59,7 +59,7 @@ function publicCatalog(native) {
 }
 
 // Mounted only through Harness's owner-only /api Fetch registry, never as a public web resource.
-export function createSupervisorApi({board,registry,catalog,activity,chats}) {
+export function createSupervisorApi({board,registry,catalog,activity,chats,runs}) {
   const record=id=>{
     if (!validId(id)) return null;
     const matches=registry.list().filter(row=>row.id===id);
@@ -80,7 +80,8 @@ export function createSupervisorApi({board,registry,catalog,activity,chats}) {
         if (keys.length===2 && keys.includes('workspace') && url.searchParams.get('chats')==='1'){
           const id=url.searchParams.get('workspace');
           if (!workspace(id)) return fail(404,'This Harness workspace is not registered.');
-          return json({workspace:id,tasks:chats?.snapshot(id)??[]});
+          const byId=new Map(board.read(id).map(task=>[task.id,task]));
+          return json({workspace:id,tasks:(chats?.snapshot(id)??[]).map(row=>({...row,run:runs?.state(byId.get(row.id))??null,revision:byId.get(row.id)?.revision??null}))});
         }
         if (keys.length===2 && keys.includes('workspace') && url.searchParams.get('activity')==='1'){
           const row=record(url.searchParams.get('workspace'));
@@ -100,7 +101,7 @@ export function createSupervisorApi({board,registry,catalog,activity,chats}) {
         }
         if (keys.length!==1 || keys[0]!=='workspace') return fail(400,'Unknown Supervisor query.');
         const id=url.searchParams.get('workspace');
-        return workspace(id)?json(project(board,id)):fail(404,'This Harness workspace is not registered.');
+        return workspace(id)?json(project(board,id,runs)):fail(404,'This Harness workspace is not registered.');
       }
       if (request.method!=='POST' || url.search) return fail(400,'Unknown Supervisor operation.');
       const parsed=await parseBody(request);
@@ -122,12 +123,22 @@ export function createSupervisorApi({board,registry,catalog,activity,chats}) {
       } else if (body.action==='edit' && known(body,['action','workspace','id','revision','title','dependencies','details']) &&
           taskRef(body) && revisionToken(body)){
         message=board.edit(id,body.id,body.revision,body.title,body.dependencies,body.details);
+      } else if (['preview-run','ack-run'].includes(body.action) &&
+          known(body,['action','workspace','id','revision']) && taskRef(body) && revisionToken(body)){
+        if(!runs)return fail(503,'Task runs are unavailable in this Harness profile.');
+        if(body.action==='preview-run')return json({preview:await runs.preview(id,body.id,body.revision,request.signal)});
+        message=runs.acknowledge(id,body.id,body.revision);
+      } else if (body.action==='run' && known(body,['action','workspace','id','revision','token']) &&
+          taskRef(body) && revisionToken(body) && validId(body.token)){
+        if(!runs)return fail(503,'Task runs are unavailable in this Harness profile.');
+        const chat=await runs.start(id,body.id,body.revision,body.token,request.signal);
+        return json({...project(board,id,runs),chat,message:'Task sent to Harness. Waiting for the native agent status.'});
       } else if (['chat','stop-chat'].includes(body.action) && known(body,['action','workspace','id','revision']) &&
           taskRef(body) && revisionToken(body)){
         if(!chats)return fail(503,'Task chat controls aren’t available in this Harness profile.');
         if(body.action==='chat'){
           const chat=await chats.open(id,body.id,body.revision,request.signal);
-          return json({...project(board,id),chat,message:'Task chat ready. No prompt sent.'});
+          return json({...project(board,id,runs),chat,message:'Task chat ready. No prompt sent.'});
         }
         message=chats.stop(id,body.id,body.revision);
       } else if (['start','pause','resume','done','reopen'].includes(body.action) && taskRef(body) &&
@@ -152,7 +163,7 @@ export function createSupervisorApi({board,registry,catalog,activity,chats}) {
         board.saveRoute(id,body.role,route);
         message='Preference saved. No model was started.';
       } else return fail(400,'Unknown Supervisor action or fields.');
-      return json({...project(board,id),message});
+      return json({...project(board,id,runs),message});
     } catch (error) {
       if (error instanceof BoardRejection) return fail(409,error.message);
       return fail(503,'Supervisor could not complete this request. Refresh and retry.');
