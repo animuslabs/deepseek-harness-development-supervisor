@@ -25,7 +25,7 @@ function testHost(t){
       const sessionId='session-'+(++created);
       const row=rows.find(w=>w.id===workspaceId);
       row.sessionIds.push(sessionId);
-      agents.set(sessionId,{id:sessionId,status:'idle',cwd:row.path});
+      agents.set(sessionId,{id:sessionId,session:{header:{id:sessionId}},status:'idle',cwd:row.path});
       return {sessionId};
     },
     cancel({sessionId}){
@@ -56,21 +56,29 @@ test('a task chat is unique, stays in the exact workspace and cannot accept call
   assert.equal((await h.action('chat'))[1].chat.sessionId,'session-1');
   assert.equal(h.created(),1);
   assert.equal((await h.call(null,'?workspace=beta&chats=1'))[1].tasks.length,0);
-  assert.equal((await h.action('stop-chat','beta'))[0],409);
+  assert.equal((await h.action('stop-chat','beta','implement',{turnToken:'invalid'}))[0],409);
 });
 test('stop controls require a live bound chat and refuse an unrelated or moved session',async t=>{
   const h=testHost(t);
   await h.action('chat');
   const a=h.agents.get('session-1');
-  assert.equal((await h.action('stop-chat'))[0],409);
+  assert.equal((await h.action('stop-chat','alpha','implement',{turnToken:'invalid'}))[0],409);
   a.status='running';
   assert.equal((await h.call(null,'?workspace=alpha&chats=1'))[1].tasks[0].state,'running');
   assert.equal((await h.action('delete','alpha','implement',{confirmed:true}))[0],409);
+  h.chats.observeEvent(a.session,{type:'turn/start',data:{turn:1}});
+  const old=h.chats.stopToken('alpha',a.id);
+  h.chats.observeEvent(a.session,{type:'turn/end',data:{turn:1}});
+  h.chats.observeEvent(a.session,{type:'turn/start',data:{turn:2}});
+  const turnToken=h.chats.stopToken('alpha',a.id);
+  assert.notEqual(turnToken,old);
+  assert.equal((await h.action('stop-chat'))[0],400);
+  assert.equal((await h.action('stop-chat','alpha','implement',{turnToken:old}))[0],409);
   a.cwd='/b';
-  assert.equal((await h.action('stop-chat'))[0],409);
+  assert.equal((await h.action('stop-chat','alpha','implement',{turnToken:'invalid'}))[0],409);
   assert.deepEqual(h.stopped,[]);
   a.cwd='/a';
-  assert.equal((await h.action('stop-chat'))[0],200);
+  assert.equal((await h.action('stop-chat','alpha','implement',{turnToken}))[0],200);
   assert.deepEqual(h.stopped,['session-1']);
   assert.equal((await h.call(null,'?workspace=alpha&chats=1'))[1].tasks[0].state,'idle');
 });

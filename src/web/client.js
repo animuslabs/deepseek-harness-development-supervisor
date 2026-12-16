@@ -9,10 +9,10 @@ window.__ModuleLoader__.load({
     const lastWorkspace=()=>{try{return sessionStorage.getItem(workspaceKey);}catch{return null;}};
     const rememberWorkspace=id=>{try{sessionStorage.setItem(workspaceKey,id);}catch{/* Optional preference. */}};
     const roles=[
-      ['controller','Controller','Plan work and decide the next step.'],
-      ['developer','Developer','Implement the approved task.'],
-      ['reviewer','Reviewer','Review changes and give feedback.'],
-      ['verifier','Verifier','Check the acceptance criteria.'],
+      ['controller','Controller','Plans and sequences the work. Look for strong long-context reasoning, dependency analysis, and reliable structured output. Prioritize sound decisions and knowing when to ask for clarification over speed.'],
+      ['developer','Developer','Implements the task. Choose a model strong at editing code, using tools, and following workspace instructions. It should keep changes in scope, diagnose failures from logs, and recover when a first fix fails.'],
+      ['reviewer','Reviewer','Challenges the implementation. Look for precise diff reading, edge-case and regression reasoning, and the ability to explain why an issue matters. A different model family from the Developer can reduce shared blind spots.'],
+      ['verifier','Verifier','Evaluates whether the evidence meets the acceptance criteria. Choose a model that reads logs precisely, checks which revision was tested, and distinguishes failed, skipped, and unrun checks. It interprets evidence; it does not replace tests.'],
     ];
     const statuses={ready:'Ready',blocked:'Waiting','in-progress':'In progress',paused:'Paused','done-manual':'Done manually'};
     const runLabels={starting:'Sending to Harness',running:'Agent running',review:'Ready for review',stopped:'Agent stopped',attention:'Check linked chat'};
@@ -72,10 +72,17 @@ window.__ModuleLoader__.load({
       .suv-settings .suv-pref-row { grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; align-items:center;
         padding-block:8px; border-top:1px solid var(--dsw-alias-line-primary,color-mix(in srgb,currentColor 18%,transparent)) }
       .suv-settings .suv-pref-row:last-child { padding-bottom:0 }
-      .suv-role-meta { overflow-wrap:anywhere; display:grid; gap:3px }
+      .suv-role-meta { display:flex; align-items:center; gap:6px; min-width:0 }
+      .suv-role-help { position:relative }
+      .suv-role-help summary { display:grid; place-items:center; list-style:none; cursor:pointer; padding:0; width:24px; min-height:24px; border:1px solid currentColor; border-radius:50%; font-size:12px }
+      .suv-role-help summary::-webkit-details-marker { display:none }
+      .suv-role-help p { position:absolute; inset-inline-start:0; inset-block-start:100%; z-index:2; width:min(240px,66vw); padding:8px; background:var(--dsw-alias-bg-base,Canvas); border:1px solid currentColor; border-radius:8px; font-size:12px }
+      .suv-settings .suv-pref-row { grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) minmax(92px,auto); padding-block:4px }
+      .suv-settings .suv-pref-row select { min-height:32px }
+      .suv-settings .suv-pref-row .suv-button { min-height:32px; justify-self:end }
       .suv-settings .suv-pref-row select { width:100% }
       .suv-settings-scope { overflow-wrap:anywhere }
-      @media(max-width:630px){ .suv-settings .suv-pref-row {grid-template-columns:minmax(0,1fr) auto}
+      @media(max-width:480px){ .suv-settings .suv-pref-row {grid-template-columns:minmax(0,1fr) minmax(85px,auto)}
         .suv-settings .suv-role-meta {grid-column:1 / -1}.suv-settings .suv-pref-row select {grid-column:1} }
       @media(max-width:570px) { .suv-metrics {grid-template-columns:repeat(2,minmax(0,1fr))} }
       @media(max-width:480px) { .suv-pref-row { grid-template-columns:minmax(0,1fr) }.suv-header h1 {font-size:22px} }
@@ -211,7 +218,7 @@ window.__ModuleLoader__.load({
           h('p',null,h('strong',null,'Task: '),title),
           h('p',null,h('strong',null,'Model: '),selection.provider+' / '+selection.model+
             (selection.reasoningEffort?' · '+selection.reasoningEffort:''),' · '+source),
-          h('p',null,'This sends one turn to the linked Harness chat. Normal Harness model charges and permission prompts apply.'),
+          h('p',null,'This sends one turn to the linked Harness chat. The selected model applies to that turn. Separately configured Harness features can make their own calls; normal charges and permission prompts apply.'),
           h('pre',{className:'suv-run-brief','aria-label':'Exact brief to send',tabIndex:0},brief),
           h('div',{className:'suv-row'},button(busy?'Sending…':'Confirm and run',{variant:'primary',disabled:busy,
             onClick:()=>change('run',{id:taskId,revision,token},()=>setRunPreview(null))})));
@@ -328,6 +335,11 @@ window.__ModuleLoader__.load({
             after?.();
           });
         }
+        function captureStop(task){
+          const observed=chatInfo(task);
+          return observed?.state==='running'&&typeof observed.stopToken==='string'&&observed.stopToken?
+            {id:task.id,revision:observed.revision??task.revision,turnToken:observed.stopToken}:null;
+        }
         const item=task=>{
           const state=visualState(task);
           const primary={ready:['start','Start tracking'],'in-progress':['pause','Pause tracking'],
@@ -342,8 +354,8 @@ window.__ModuleLoader__.load({
               task.chatLinked?h('span',{className:'suv-pill '+(chatState(task)==='running'?'suv-live':'' )},linkedLabel(task)):null,
               canRun(task)?button('Run task',{variant:'primary',disabled:busy||previewBusy,
                 'aria-label':'Run task: '+titleOf(task.id),onClick:event=>previewRun(task,event.currentTarget)}):null,
-              state==='running'&&chatState(task)==='running'?button('Stop agent…',{variant:'outline',
-                'aria-label':'Stop agent: '+titleOf(task.id),onClick:event=>{openEditor(task,event.currentTarget);setConfirmStop(true);}}):null,
+              state==='running'&&captureStop(task)?button('Stop agent…',{variant:'outline',
+                'aria-label':'Stop agent: '+titleOf(task.id),onClick:event=>{const target=captureStop(task);if(target){openEditor(task,event.currentTarget);setConfirmStop(target);}}}):null,
               runInfo(task)&&task.chatLinked&&!['starting'].includes(state)?button(
                 ['review','stopped','attention'].includes(state)?'Continue in chat':'Open chat',{
                   variant:'outline',disabled:busy,onClick:()=>chat(task)}):null,
@@ -414,7 +426,7 @@ window.__ModuleLoader__.load({
               button(selected.chatLinked?(runInfo(selected)?'Continue in chat':'Open linked chat'):'Open chat draft',{
                 disabled:busy||(selected.chatLinked?chatState(selected)==='unavailable':!['ready','in-progress'].includes(selected.state)),
                 onClick:()=>chat(selected)}),
-              chatState(selected)==='running'&&runInfo(selected)?.phase!=='starting'?button('Stop agent turn…',{variant:'outline',disabled:busy,onClick:()=>{setConfirmStop(true);setConfirmDelete(false);}}):null,
+              captureStop(selected)&&runInfo(selected)?.phase!=='starting'?button('Stop agent turn…',{variant:'outline',disabled:busy,onClick:()=>{setConfirmStop(captureStop(selected));setConfirmDelete(false);}}):null,
               button('Mark done',{disabled:busy||selected.state==='done-manual'||selected.waitingOn.length>0||['starting','running'].includes(visualState(selected))||runInfo(selected)?.needsAcknowledgment,
                 onClick:()=>act('done',selected)}),
               button('Delete task…',{disabled:busy,onClick:()=>{setConfirmDelete(true);setConfirmStop(false);}})),
@@ -425,9 +437,9 @@ window.__ModuleLoader__.load({
               'Creates one linked chat with the saved brief as a draft. You decide when to send it.'),
             confirmStop?h('div',{className:'suv-confirm suv-stack',role:'group','aria-label':'Confirm stopping the linked chat'},
               h('strong',null,'Stop the current agent turn?'),
-              h('p',{className:'suv-muted'},'This requests cancellation in the linked chat. It does not undo work or stop other chats.'),
+              h('p',{className:'suv-muted'},'This stops only the observed turn. If that turn has changed, reopen this confirmation. It does not undo work or stop other chats.'),
               h('div',{className:'suv-row'},button('Stop current turn',{variant:'outline',disabled:busy,
-                onClick:()=>act('stop-chat',selected,()=>setConfirmStop(false))}),
+                onClick:()=>change('stop-chat',confirmStop,()=>setConfirmStop(false))}),
                 button('Keep running',{disabled:busy,onClick:()=>setConfirmStop(false)}))):null,
             confirmDelete?h('div',{className:'suv-confirm suv-stack',role:'group','aria-label':'Confirm task deletion'},
               h('strong',null,'Permanently delete '+selected.title+'?'),
@@ -475,7 +487,13 @@ window.__ModuleLoader__.load({
               const value=routeValue(saved);
               const available=catalog?.groups.some(g=>g.id===saved?.provider&&g.models.some(m=>m.id===saved?.model));
               return h('div',{key:role,className:'suv-pref-row'},
-                h('label',{className:'suv-role-meta',htmlFor:'suv-role-'+role},h('strong',null,name),h('span',{className:'suv-muted'},description)),
+                h('div',{className:'suv-role-meta'},
+                  h('label',{htmlFor:'suv-role-'+role},h('strong',null,name)),
+                  h('details',{className:'suv-role-help',onKeyDown:event=>{
+                    if(event.key==='Escape'&&event.currentTarget.open){
+                      event.stopPropagation();event.currentTarget.open=false;event.currentTarget.querySelector('summary')?.focus();
+                    }
+                  }},h('summary',{'aria-label':'Help choosing a '+name+' model'},'?'),h('p',null,description))),
                 h('select',{id:'suv-role-'+role,className:'suv-control','aria-label':name+' model',value,disabled:busy||catalogBusy||!catalog,onChange:e=>{
                   if(!e.target.value){change('route',{role,route:null});return;}
                   const [provider,model]=JSON.parse(e.target.value);change('route',{role,route:{provider,model}});

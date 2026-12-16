@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { BoardRejection } from './board.mjs';
 
 const reject=message=>{throw new BoardRejection(message);};
@@ -5,6 +6,7 @@ const reject=message=>{throw new BoardRejection(message);};
 /** A task chat is always minted by the native Session Controller; callers cannot supply a Session ID. */
 export function createTaskChats({board,registry,workspaceFor,controller,agentFor,isArchived=()=>false}){
   const creating=new Set();
+  const turns=new Map();
   const taskFor=(workspace,id)=>board.read(workspace).find(task=>task.id===id);
   function member(workspace,sessionId){
     if(isArchived(sessionId))return false;
@@ -22,7 +24,24 @@ export function createTaskChats({board,registry,workspaceFor,controller,agentFor
     snapshot(workspace){
       return board.read(workspace).filter(task=>task.chatId).map(task=>({
         id:task.id,state:status(workspace,task.chatId),
+        stopToken:this.stopToken(workspace,task.chatId),
       }));
+    },
+    observeEvent(session,event){
+      const id=session.header.id;
+      if(event.type==='turn/start')turns.set(id,{session,turn:event.data.turn,token:randomUUID()});
+      if(event.type==='turn/end'){
+        const current=turns.get(id);
+        if(current?.session===session&&current.turn===event.data.turn)turns.delete(id);
+      }
+    },
+    observeDisposal(agent){
+      if(turns.get(agent.id)?.session===agent.session)turns.delete(agent.id);
+    },
+    stopToken(workspace,sessionId){
+      if(status(workspace,sessionId)!=='running')return null;
+      const current=turns.get(sessionId);
+      return current&&current.session===agentFor(sessionId)?.session?current.token:null;
     },
     async open(workspace,id,revision,signal){
       const task=taskFor(workspace,id);
@@ -47,13 +66,15 @@ export function createTaskChats({board,registry,workspaceFor,controller,agentFor
       } finally {creating.delete(key);}
     },
     isRunning(workspace,task){return !!task.chatId&&status(workspace,task.chatId)==='running';},
-    stop(workspace,id,revision){
+    stop(workspace,id,revision,turnToken){
       const task=taskFor(workspace,id);
       if(!task||(task.revision??null)!==revision)reject('This task changed. Refresh the board and try again.');
       if(task.run?.phase==='starting')reject('The submitted turn is still starting. Wait for Agent running, or check the linked chat.');
       if(!task.chatId||status(workspace,task.chatId)!=='running'){
         reject('No active turn found in this task’s linked chat.');
       }
+      if(!turnToken||this.stopToken(workspace,task.chatId)!==turnToken)
+        reject('The active turn changed. Close the confirmation and check the linked chat.');
       controller.cancel({sessionId:task.chatId});
       return 'Stop requested in the linked Harness chat. This does not undo work already done.';
     },

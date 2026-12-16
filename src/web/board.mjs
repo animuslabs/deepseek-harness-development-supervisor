@@ -41,6 +41,8 @@ function touch(task){
 function needsWork(tasks,task){
   return task.dependencies.some(dep=>!tasks.some(t=>t.id===dep&&t.status==='done'));
 }
+const runInFlight=task=>['starting','running'].includes(task.run?.phase);
+const overlaps=(a,b)=>a===b||a.startsWith(b.endsWith('/')?b:b+'/')||b.startsWith(a.endsWith('/')?a:a+'/');
 const mapTask = t=>({...t,status:t.status==='done'?'accepted':t.status==='pending'&&!t.run?'pending':'blocked'});
 export const nextBoardTask=tasks=>nextTask(tasks.map(mapTask));
 
@@ -65,6 +67,10 @@ export class Board {
           workspace TEXT NOT NULL, role TEXT NOT NULL,
           provider TEXT NOT NULL, model TEXT NOT NULL,
           PRIMARY KEY(workspace,role)
+        );
+        CREATE TABLE IF NOT EXISTS checkout_leases (
+          checkout TEXT PRIMARY KEY NOT NULL,
+          workspace TEXT NOT NULL, task TEXT NOT NULL, request_id TEXT NOT NULL UNIQUE
         );`);
     } catch (error) { this.#db.close(); throw error; }
   }
@@ -118,6 +124,8 @@ export class Board {
       if(!task) rejected('That task does not exist in this workspace.');
       checkRevision(task,revision);
       checkDependencies(tasks,dependencies);
+      if(runInFlight(task) && (dependencies.length!==task.dependencies.length||
+          dependencies.some(dep=>!task.dependencies.includes(dep)))) rejected('Wait for the agent turn to settle before editing its prerequisites.');
       Object.assign(task,{title:title.trim(),dependencies,details:fields});
       try { validateTasks(tasks.map(mapTask)); } catch { rejected('These prerequisites would create a dependency loop.'); }
       if(['done','in-progress'].includes(task.status)&&needsWork(tasks,task)) rejected('Pause or reopen this task before giving it unfinished prerequisites.');
@@ -154,12 +162,15 @@ export class Board {
           task.status='done';
           break;
         case 'reopen':
-          if(tasks.some(row=>['done','in-progress'].includes(row.status)&&row.dependencies.includes(id))) {
+          if(tasks.some(row=>(['done','in-progress'].includes(row.status)||runInFlight(row))&&row.dependencies.includes(id))) {
             rejected('Reopen completed dependent tasks first, or pause dependent work that has started.');
           }
           task.status='pending';
           break;
         case 'delete':
+          if(task.run&&this.#db.prepare('SELECT 1 FROM checkout_leases WHERE request_id=?').get(task.run.requestId)){
+            rejected('Reconcile the unfinished checkout lease before deleting this task.');
+          }
           if(task.status==='in-progress') rejected('Pause tracking before deleting this task.');
           if(tasks.some(row=>row.dependencies.includes(id))) rejected('Another task is waiting on this one. Remove the dependency from that task first.');
           tasks.splice(tasks.indexOf(task),1);
@@ -183,20 +194,52 @@ export class Board {
       if(task.run)rejected('This task already has an agent attempt. Continue in its linked chat.');
       if(!['pending','in-progress'].includes(task.status)||needsWork(tasks,task))rejected('Only a ready or in-progress task can run.');
       if(task.chatId!==run.sessionId)rejected('This task is not linked to that chat.');
+      if(run.checkoutKey!==undefined) {
+        if(typeof run.checkoutKey!=='string'||!isAbsolute(run.checkoutKey)) rejected('No canonical checkout identity is available for this run.');
+        const leased=this.#db.prepare('SELECT checkout FROM checkout_leases').all();
+        if(leased.some(row=>overlaps(row.checkout,run.checkoutKey))) rejected('This checkout is already held by a Supervisor run. Wait for it to settle or reconcile it first.');
+        // Upgrades cannot infer a checkout key for old active runs. Refuse new managed writers
+        // until any unkeyed attempt still marked active has been reconciled.
+        const old=this.#db.prepare(`SELECT 1 FROM manual_board, json_each(manual_board.tasks) AS task
+          WHERE json_extract(task.value,'$.run.phase') IN ('starting','running')
+            AND json_extract(task.value,'$.run.checkoutKey') IS NULL LIMIT 1`).get();
+        if(old)rejected('Reconcile an unfinished run from before checkout locking before starting a new run.');
+        this.#db.prepare('INSERT INTO checkout_leases VALUES (?,?,?,?)').run(run.checkoutKey,workspace,id,run.requestId);
+      }
       task.run={...run,phase:'starting',startedAt:new Date().toISOString()};
       touch(task);
       return task.revision;
     });
   }
-  updateRun(workspace,id,requestId,phase){
+  updateRun(workspace,id,requestId,phase,{holdLease=false}={}){
     return this.#change(workspace,tasks=>{
       const task=tasks.find(t=>t.id===id);
       if(!task||task.run?.requestId!==requestId||!['starting','running'].includes(task.run.phase))return false;
       if(task.run.phase===phase)return false;
       task.run.phase=phase;
       if(phase!=='running')task.run.settledAt=new Date().toISOString();
+      if(['review','stopped'].includes(phase)&&!holdLease) {
+        this.#db.prepare('DELETE FROM checkout_leases WHERE workspace=? AND task=? AND request_id=?').run(workspace,id,requestId);
+      }
       touch(task);
       return true;
+    });
+  }
+  findRun(sessionId,requestId){
+    const hits=this.#db.prepare(`SELECT manual_board.workspace AS workspace,task.value AS record
+      FROM manual_board, json_each(manual_board.tasks) AS task
+      WHERE json_extract(task.value,'$.run.sessionId')=? AND json_extract(task.value,'$.run.requestId')=? LIMIT 2`).all(sessionId,requestId);
+    return hits.length===1?{workspace:hits[0].workspace,task:JSON.parse(hits[0].record)}:null;
+  }
+  hasRunLease(requestId){
+    return !!this.#db.prepare('SELECT 1 FROM checkout_leases WHERE request_id=?').get(requestId);
+  }
+  releaseRunLease(workspace,id,requestId){
+    return this.#change(workspace,tasks=>{
+      const task=tasks.find(t=>t.id===id);
+      if(!task||task.run?.requestId!==requestId||runInFlight(task))return false;
+      const result=this.#db.prepare('DELETE FROM checkout_leases WHERE workspace=? AND task=? AND request_id=?').run(workspace,id,requestId);
+      return result.changes===1;
     });
   }
   linkChat(workspace,id,revision,sessionId){

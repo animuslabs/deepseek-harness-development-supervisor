@@ -109,3 +109,63 @@ test('an uncertain submission keeps a fail-closed guard for its queued prompt',a
   assert.equal(f.runs.allowStep(a,4,f.selected()),true);
   assert.equal(f.runs.state(f.task()).phase,'attention');
 });
+test('a completed turn without an entered step is not ready for review',async t=>{
+  const f=fixture(t);
+  await f.start(await f.preview());
+  const a=f.agent();
+  f.runs.observeClaim(a,{source:{rpcId:f.call[0].requestId}},12);
+  f.runs.observeEvent(a.session,{type:'turn/end',data:{turn:12,reason:{kind:'completed'}}});
+  assert.equal(f.runs.state(f.task()).phase,'attention');
+});
+test('a matching native inbox discard settles a starting run',async t=>{
+  const f=fixture(t);
+  await f.start(await f.preview());
+  const a=f.agent();
+  f.runs.observeDiscard(a,{source:{rpcId:'another request'}});
+  assert.equal(f.runs.state(f.task()).phase,'starting');
+  f.runs.observeDiscard(a,{source:{rpcId:f.call[0].requestId}});
+  assert.equal(f.runs.state(f.task()).phase,'stopped');
+});
+test('durable run lookup rejects a restored prompt without blocking another turn',async t=>{
+  const f=fixture(t);
+  await f.start(await f.preview());
+  const a=f.agent(),requestId=f.call[0].requestId;
+  const fresh=createTaskRuns(f.host);
+  assert.equal(fresh.allowStep(a,3,f.selected(),[{source:{rpcId:requestId}}]),false);
+  assert.equal(fresh.allowStep(a,4,f.selected(),[{source:{rpcId:'ordinary chat'}}]),true);
+  fresh.observeEvent(a.session,{type:'turn/end',data:{turn:3,reason:{kind:'blocked'}}});
+  assert.equal(fresh.state(f.task()).phase,'attention');
+});
+test('disposal retains the checkout lease until the linked native queue is empty and acknowledged',async t=>{
+  const f=fixture(t);
+  const runs=createTaskRuns({...f.host,checkoutFor:()=>'/fixture/repo'});
+  const p=await runs.preview('alpha','implement',f.task().revision);
+  await runs.start('alpha','implement',f.task().revision,p.token);
+  const a=f.agent();
+  const requestId=f.call[0].requestId;
+  a.inbox.nextTurn.push({source:{rpcId:requestId}});
+  runs.observeDisposal(a);
+  assert.equal(f.board.hasRunLease(requestId),true);
+  assert.equal(runs.state(f.task()).needsAcknowledgment,true);
+  assert.throws(()=>runs.acknowledge('alpha','implement',f.task().revision),/check the native queue/);
+  a.inbox.nextTurn.length=0;
+  runs.acknowledge('alpha','implement',f.task().revision);
+  assert.equal(f.board.hasRunLease(requestId),false);
+  assert.equal(runs.state(f.task()).needsAcknowledgment,false);
+});
+test('discard after a native claim cannot release a still-running checkout lease',async t=>{
+  const f=fixture(t);
+  const runs=createTaskRuns({...f.host,checkoutFor:()=>'/fixture/repo'});
+  const p=await runs.preview('alpha','implement',f.task().revision);
+  await runs.start('alpha','implement',f.task().revision,p.token);
+  const a=f.agent();
+  const requestId=f.call[0].requestId;
+  const message={source:{rpcId:requestId}};
+  runs.observeClaim(a,message,8);
+  runs.observeEvent(a.session,{type:'step/start',data:{turn:8}});
+  runs.observeDiscard(a,message);
+  assert.equal(runs.state(f.task()).phase,'running');
+  assert.equal(f.board.hasRunLease(requestId),true);
+  runs.observeEvent(a.session,{type:'turn/end',data:{turn:8,reason:{kind:'aborted'}}});
+  assert.equal(f.board.hasRunLease(requestId),false);
+});

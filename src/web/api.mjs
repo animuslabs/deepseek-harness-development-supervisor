@@ -133,14 +133,15 @@ export function createSupervisorApi({board,registry,catalog,activity,chats,runs}
         if(!runs)return fail(503,'Task runs are unavailable in this Harness profile.');
         const chat=await runs.start(id,body.id,body.revision,body.token,request.signal);
         return json({...project(board,id,runs),chat,message:'Task sent to Harness. Waiting for the native agent status.'});
-      } else if (['chat','stop-chat'].includes(body.action) && known(body,['action','workspace','id','revision']) &&
+      } else if (((body.action==='chat' && known(body,['action','workspace','id','revision'])) ||
+          (body.action==='stop-chat' && known(body,['action','workspace','id','revision','turnToken']) && validId(body.turnToken))) &&
           taskRef(body) && revisionToken(body)){
         if(!chats)return fail(503,'Task chat controls aren’t available in this Harness profile.');
         if(body.action==='chat'){
           const chat=await chats.open(id,body.id,body.revision,request.signal);
           return json({...project(board,id,runs),chat,message:'Task chat ready. No prompt sent.'});
         }
-        message=chats.stop(id,body.id,body.revision);
+        message=chats.stop(id,body.id,body.revision,body.turnToken);
       } else if (['start','pause','resume','done','reopen'].includes(body.action) && taskRef(body) &&
           ((known(body,['action','workspace','id','revision']) && revisionToken(body)) ||
           (['done','reopen'].includes(body.action)&&known(body,['action','workspace','id'])))){

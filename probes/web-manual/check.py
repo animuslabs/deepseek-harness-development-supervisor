@@ -62,9 +62,9 @@ def run(root):
     env["PATH"] = str(bin_dir) + os.pathsep + env["PATH"]
     shutil.copyfile(here/"fixture.mjs", w/"fixture.mjs")
     subprocess.run([dsh, "--profile", "web", "--help"], cwd=w, env=env, check=True, stdout=subprocess.DEVNULL)
-    subprocess.run([npm, "pack", str(here.parent.parent), "--offline", "--ignore-scripts", "--pack-destination", str(w)],
-                   cwd=w, env=env, check=True, capture_output=True)
-    bundle = w/"deepseek-harness-development-supervisor-0.1.0.tgz"
+    packed = subprocess.run([npm, "pack", str(here.parent.parent), "--offline", "--ignore-scripts", "--pack-destination", str(w), "--json"],
+                            cwd=w, env=env, check=True, capture_output=True, text=True)
+    bundle = w/json.loads(packed.stdout)[0]["filename"]
     subprocess.run([dsh, "plugin", "--profile", "web", "add", "--offline", "--ignore-scripts", str(bundle)],
                    cwd=w, env=env, check=True, stdout=subprocess.DEVNULL)
     scopes = dsh_home/"profiles/web/package.json"
