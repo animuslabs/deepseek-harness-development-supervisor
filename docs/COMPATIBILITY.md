@@ -1,21 +1,23 @@
 # Capability matrix
 
-All entries initially unverified. A source reference alone does not establish runtime support.
+W0 partial evidence: macOS arm64, Harness 0.3.0-rc.2. Success in a disposable host does not qualify the existing Electron Desktop profile, paid providers, or production Supervisor runtime.
 
 | Capability | Status | Evidence |
 |---|---|---|
-| Plugin packaging and lifecycle | Unverified | Pending W0 |
-| Workspace discovery and identity | Unverified | Pending W0 |
-| Profile discovery and selection | Unverified | Pending W0 |
-| Session completion events | Unverified | Pending W0 |
-| Same-session continuation | Unverified | Pending W0 |
-| Separate controller/reviewer sessions | Unverified | Pending W0 |
-| Cancellation and restart recovery | Unverified | Pending W0 |
+| Plugin packaging and lifecycle | Partial | Offline local bundle installed, loaded and removed in disposable Web; Supervisor runtime and Electron unverified. |
+| Workspace discovery and identity | Partial | Web fixture resolved two existing registry records by exact ID and canonical path. Live Desktop workspace unverified. |
+| Profile discovery and selection | Partial | Two synthetic model routes advertised and observed at independent loopback paths in ACP; existing user profile discovery unverified. |
+| Session completion events | Partial | ACP returned terminal results for success, rate limit and cancellation; Desktop events and compaction unverified. |
+| Same-session continuation | Partial | Explicit ACP follow-up succeeded; Supervisor-driven exactly-once continuation unverified. |
+| Separate controller/reviewer sessions | Partial | Independent ACP sessions on separate fixture routes; review privileges and composition unverified. |
+| Cancellation and restart recovery | Partial | ACP cancellation settled without retry; model selection survived restart. Recovery of in-flight work unverified. |
 | Codex subscription integration | Unverified | Pending W0 |
 | Claude Code subscription integration | Unverified | Pending W0 |
-| Independent verification | Unverified | Pending W0 |
+| Independent verification | Partial | Prototype tests executed on macOS and Linux; candidate isolation and authenticated receipts unverified. |
 | Native UI extensions | Unverified | Pending W0 |
 | Background scheduling | Unverified | Pending W0 |
-| Persistence and SQLite compatibility | Unverified | Pending W0 |
+| Persistence and SQLite compatibility | Partial | Prototype SQLite passed local tests; native ACP persistence independently exercised. Full Supervisor integration unverified. |
 
 Record exact versions, probe IDs, results and limitations. Unsupported features require owner review.
+
+Evidence: [Native ACP](evidence/w0-native-acp.md), [Native routes](evidence/w0-native-routes.md), [Packaged workspace probe](evidence/w0-packaged-workspaces.md). W0 remains open.

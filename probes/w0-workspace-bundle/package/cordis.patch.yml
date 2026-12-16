@@ -1,0 +1,3 @@
+- insert:
+    - id: development-supervisor-w0-probe
+      name: '@animuslabs/development-supervisor-w0-probe'

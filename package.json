@@ -1,6 +1,6 @@
 {
   "name": "deepseek-harness-development-supervisor",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,5 +9,21 @@
   "scripts": {
     "test": "node --test",
     "verify": "node --test"
+  },
+  "description": "Manual workspace-scoped development tracking for DeepSeek Harness Web",
+  "files": [
+    "cordis.patch.yml",
+    "src/web/",
+    "src/domain/tasks.mjs"
+  ],
+  "exports": {
+    ".": "./src/web/index.mjs",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
   }
 }

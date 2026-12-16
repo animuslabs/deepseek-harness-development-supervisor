@@ -1,0 +1,5 @@
+- insert:
+    - id: development-supervisor
+      name: deepseek-harness-development-supervisor
+      config:
+        stateDir: !!js dshHomePath('development-supervisor')
