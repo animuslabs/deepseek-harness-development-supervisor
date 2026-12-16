@@ -55,6 +55,8 @@ def run(root):
                     raise RuntimeError(safe[-3200:])
                 browser_env={**env,'PLAYWRIGHT_MODULE':os.environ['PLAYWRIGHT_MODULE'],
                     'PLAYWRIGHT_BROWSERS_PATH':os.environ['PLAYWRIGHT_BROWSERS_PATH']}
+                if 'SUPERVISOR_SCREENSHOTS' in os.environ:
+                    browser_env['SUPERVISOR_SCREENSHOTS']=os.environ['SUPERVISOR_SCREENSHOTS']
                 subprocess.run([node,str(src/'browser.mjs'),phase],input=matches[-1],text=True,
                     env=browser_env,check=True,timeout=40)
             finally:

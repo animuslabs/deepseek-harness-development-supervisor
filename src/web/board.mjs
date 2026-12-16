@@ -51,15 +51,27 @@ export class Board {
     }
   }
   add(workspace,id,title,dependencies=[]) {
-    if (typeof id !== 'string' || !taskId.test(id) || typeof title !== 'string' || !title.trim() ||
-        title.length > 120 || /[\x00-\x1f\x7f]/.test(title)) rejected('Use a lowercase task ID and a title of 1–120 characters.');
+    if (typeof title !== 'string' || !title.trim() || title.length > 120 || /[\x00-\x1f\x7f]/.test(title)) {
+      rejected('Enter a task title of 1–120 characters.');
+    }
+    if (id!==undefined && (typeof id!=='string' || !taskId.test(id))) rejected('Use a lowercase task ID.');
     return this.#change(workspace,tasks=>{
       if (tasks.length>=100) rejected('This workspace already has 100 tasks.');
-      if (tasks.some(task=>task.id===id)) rejected('That task ID already exists here.');
+      const used=new Set(tasks.map(task=>task.id));
+      const automatic=id===undefined;
+      if (automatic) {
+        const base=title.normalize('NFKD').replace(/\p{Mark}+/gu,'').toLowerCase()
+          .replace(/[^a-z0-9]+/g,'-').replace(/^[^a-z]+/,'').slice(0,32).replace(/-+$/,'') || 'task';
+        id=base;
+        for(let n=2;used.has(id);n++){
+          const suffix='-'+n;
+          id=base.slice(0,32-suffix.length).replace(/-+$/,'')+suffix;
+        }
+      } else if (used.has(id)) rejected('That task ID already exists here.');
       if (!Array.isArray(dependencies) || dependencies.length>10 || new Set(dependencies).size!==dependencies.length ||
           dependencies.some(dep=>!tasks.some(task=>task.id===dep))) rejected('Use up to 10 distinct existing dependency IDs.');
       tasks.push({id,title:title.trim(),dependencies,status:'pending'});
-      return `Added ${id}.`;
+      return automatic?'Task added.':`Added ${id}.`;
     });
   }
   done(workspace,id) {

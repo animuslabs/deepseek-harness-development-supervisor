@@ -100,7 +100,8 @@ export function createSupervisorApi({board,registry,catalog,activity}) {
       const id=body.workspace;
       if (!workspace(id)) return fail(404,'This Harness workspace is not registered.');
       let message;
-      if (body.action==='add' && known(body,['action','workspace','id','title','dependencies'])){
+      if (body.action==='add' && (known(body,['action','workspace','id','title','dependencies']) ||
+          known(body,['action','workspace','title','dependencies']))){
         message=board.add(id,body.id,body.title,body.dependencies);
       } else if (['done','reopen'].includes(body.action) && known(body,['action','workspace','id']) &&
           typeof body.id==='string' && taskId.test(body.id)){

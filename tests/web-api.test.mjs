@@ -105,3 +105,18 @@ test('activity projects only native signals in the selected workspace and labels
   assert.deepEqual(await response.json(),{workspace:'alpha',counts:{turn:1,subagent:2,job:0,schedule:0},scanned:100,total:101});
   assert.equal(inspected.includes('b0'),false);
 });
+test('the task board accepts titles without IDs and allocates stable unique IDs without breaking explicit IDs',async t=>{
+  const {call,board}=setup(t);
+  const title='Build the feature';
+  const create=(workspace,deps=[])=>call('',{action:'add',workspace,title,dependencies:deps});
+  assert.equal((await create('native-alpha'))[0],200);
+  assert.equal((await create('native-alpha',['build-the-feature']))[0],200);
+  assert.equal((await create('native-beta'))[0],200);
+  assert.deepEqual(board.read('native-alpha').map(t=>[t.id,t.dependencies]),[
+    ['build-the-feature',[]],['build-the-feature-2',['build-the-feature']],
+  ]);
+  assert.equal(board.read('native-beta')[0].id,'build-the-feature');
+  assert.equal((await call('',{action:'add',workspace:'native-alpha',title:'✦',dependencies:[]}))[0],200);
+  assert.equal(board.read('native-alpha')[2].id,'task');
+  assert.equal((await call('',{action:'add',workspace:'native-alpha',title:'No',id:null,dependencies:[]}))[0],409);
+});
