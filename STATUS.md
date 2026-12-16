@@ -3,11 +3,11 @@
 Date: 2026-12-16
 
 - Bootstrap: documentation and local smoke-test scaffold prepared.
+- Experimental pure core: task dependency validation, scheduling selection, bounded retries, target routing and budget admission; unit tests authored, execution pending.
 - W0: pending executable feasibility investigation on the target Harness installation.
-- W1–W7: not started.
+- W1–W7: not started; experimental core is not production implementation.
 - Production plugin: not implemented.
-- SDK compatibility: unverified.
-- Subscription integrations: unverified.
+- SDK compatibility and subscription integrations: unverified.
 - License: owner decision pending.
 
-Next action: execute docs/W0.md and submit evidence for approval. Do not interpret the bootstrap as W0 completion.
+Next action: run node --test locally, execute docs/W0.md and submit evidence for approval. See docs/RATCHET-REUSE.md for provenance and prototype limitations.
