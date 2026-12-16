@@ -43,5 +43,21 @@ export class WorkspaceStore {
       return {revision,state};
     });
   }
+  claimDispatch(id, expectedRevision, event) {
+    if (event?.type !== 'dispatch') throw new Error('dispatch event required');
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision<0) throw new Error('invalid revision');
+    return this.#transaction(()=>{
+      const current=this.read(id);
+      if (current.state.events.some(e=>e.id===event.id)) {
+        applyEvent(current.state,event);
+        return {claimed:false,revision:current.revision};
+      }
+      if (current.revision!==expectedRevision) throw new Error('revision conflict');
+      const state=applyEvent(current.state,event);
+      const revision=current.revision+1;
+      this.#db.prepare('UPDATE workspaces SET revision=?,state=? WHERE id=?').run(revision,JSON.stringify(state),id);
+      return {claimed:true,revision};
+    });
+  }
   close() { this.#db.close(); }
 }
