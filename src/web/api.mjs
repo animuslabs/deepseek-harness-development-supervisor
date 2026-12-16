@@ -53,7 +53,9 @@ function publicCatalog(native) {
     id:g.id, name:String(g.name??g.id).slice(0,160),
     models:(g.models??[]).filter(m=>validId(m.id)).map(m=>({id:m.id,name:String(m.name??m.id).slice(0,160)})),
   })).filter(group=>group.models.length);
-  return {groups,unavailableProviders:native.failures?.length??0};
+  const current=native.default;
+  const defaultRoute=validId(current?.provider)&&validId(current?.model)?{provider:current.provider,model:current.model}:null;
+  return {groups,unavailableProviders:native.failures?.length??0,defaultRoute};
 }
 
 // Mounted only through Harness's owner-only /api Fetch registry, never as a public web resource.

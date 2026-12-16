@@ -62,6 +62,15 @@ test('role routes are workspace preferences, validated by catalog without exposi
   assert.equal((await save('reviewer',null))[0],200);
   assert.deepEqual(board.preferences('native-alpha'),{controller:{provider:'p',model:'m'}});
 });
+test('model settings show only a read-only safe Harness default, even when its model is unavailable',async t=>{
+  const {call}=setup(t,async()=>({
+    default:{provider:'fixture-provider',model:'fixture-model',apiKey:'never-return-this'},
+    groups:[],failures:[{id:'p',message:'never-return-this'}],
+  }));
+  const [status,view]=await call('?catalog=1');
+  assert.equal(status,200);
+  assert.deepEqual(view,{groups:[],unavailableProviders:1,defaultRoute:{provider:'fixture-provider',model:'fixture-model'}});
+});
 test('reopen refuses to invalidate completed dependants; displays the explicit manual status',async t=>{
   const {call,board}=setup(t);
   board.add('native-alpha','build','Build');

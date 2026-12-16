@@ -8,7 +8,12 @@ window.__ModuleLoader__.load({
     const workspaceKey=key+':workspace';
     const lastWorkspace=()=>{try{return sessionStorage.getItem(workspaceKey);}catch{return null;}};
     const rememberWorkspace=id=>{try{sessionStorage.setItem(workspaceKey,id);}catch{/* Optional preference. */}};
-    const roles=[['controller','Controller'],['developer','Developer'],['reviewer','Reviewer'],['verifier','Verifier']];
+    const roles=[
+      ['controller','Controller','Plan work and decide the next step.'],
+      ['developer','Developer','Implement the approved task.'],
+      ['reviewer','Reviewer','Review changes and give feedback.'],
+      ['verifier','Verifier','Check the acceptance criteria.'],
+    ];
     const statuses={ready:'Ready',blocked:'Waiting','in-progress':'In progress',paused:'Paused','done-manual':'Done manually'};
     const emptyDetails={description:'',acceptance:'',note:''};
     function taskPrompt(task){
@@ -59,6 +64,15 @@ window.__ModuleLoader__.load({
       .suv-live { font-weight:600 }
       .suv-search { margin-block:0; gap:8px; display:flex; flex-wrap:wrap; align-items:end }
       .suv-search label:first-child { flex:1 1 190px }
+      .suv-settings { background:var(--dsw-alias-bg-base,Canvas); padding:16px; gap:14px }
+      .suv-settings .suv-pref-row { grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; align-items:center;
+        padding-block:8px; border-top:1px solid var(--dsw-alias-line-primary,color-mix(in srgb,currentColor 18%,transparent)) }
+      .suv-settings .suv-pref-row:last-child { padding-bottom:0 }
+      .suv-role-meta { overflow-wrap:anywhere; display:grid; gap:3px }
+      .suv-settings .suv-pref-row select { width:100% }
+      .suv-settings-scope { overflow-wrap:anywhere }
+      @media(max-width:630px){ .suv-settings .suv-pref-row {grid-template-columns:minmax(0,1fr) auto}
+        .suv-settings .suv-role-meta {grid-column:1 / -1}.suv-settings .suv-pref-row select {grid-column:1} }
       @media(max-width:570px) { .suv-metrics {grid-template-columns:repeat(2,minmax(0,1fr))} }
       @media(max-width:480px) { .suv-pref-row { grid-template-columns:minmax(0,1fr) }.suv-header h1 {font-size:22px} }
     `;
@@ -85,7 +99,11 @@ window.__ModuleLoader__.load({
       const [workspaces,setWorkspaces]=useState(null);
       const [id,setId]=useState('');
       const [view,setView]=useState(null);
-      const [tab,setTab]=useState('board');
+      const [showSettings,setShowSettings]=useState(false);
+      const [showActivity,setShowActivity]=useState(false);
+      const [catalogError,setCatalogError]=useState('');
+      const settingsTrigger=useRef(null);
+      const settingsHeading=useRef(null);
       const [activity,setActivity]=useState(null);
       const [activityBusy,setActivityBusy]=useState(false);
       const [catalog,setCatalog]=useState(null);
@@ -153,6 +171,11 @@ window.__ModuleLoader__.load({
         return ()=>{controller.abort();window.clearInterval(timer);document.removeEventListener('visibilitychange',refreshChatStates);};
       },[id,hasLinked,generation]);
       useEffect(()=>{if(editingId!==undefined)titleInput.current?.focus();},[editingId]);
+      useEffect(()=>{if(showSettings)settingsHeading.current?.focus();},[showSettings]);
+      function closeSettings(){
+        setShowSettings(false);
+        settingsTrigger.current?.focus();
+      }
       function openEditor(task,trigger){
         opener.current=trigger;
         setError('');setNotice('');setConfirmDelete(false);setConfirmStop(false);
@@ -185,9 +208,9 @@ window.__ModuleLoader__.load({
       async function refreshCatalog(){
         if(catalogRequest.current)return;
         const controller=new AbortController();catalogRequest.current=controller;
-        setCatalogBusy(true);setError('');
+        setCatalogBusy(true);setCatalogError('');
         try{const result=await request('?catalog=1',undefined,controller.signal);if(!controller.signal.aborted)setCatalog(result);}
-        catch(e){if(!controller.signal.aborted)showError(e);}
+        catch(e){if(!controller.signal.aborted)setCatalogError(e.message);}
         finally{if(catalogRequest.current===controller){catalogRequest.current=null;setCatalogBusy(false);}}
       }
       async function refreshActivity(){
@@ -366,33 +389,53 @@ window.__ModuleLoader__.load({
             h('details',null,h('summary',null,'Done ('+finished.filter(matches).length+')'),h('ul',{className:'suv-tasks'},...finished.filter(matches).map(item)))):null);
       }
       function settings(){
-        if(!visible)return null;
-        return h('section',{className:'suv-panel suv-stack','aria-label':'Workspace model settings'},
-          h('h2',null,'Model preferences by role'),
-          h('p',null,'These choices are saved for this workspace. They don’t start agents, change the Harness default, or authorize paid usage.'),
-          button(catalog?'Refresh model catalog':'Load Harness model catalog',{disabled:catalogBusy,onClick:refreshCatalog}),
-          catalogBusy?h('p',{role:'status'},'Loading available models…'):null,
-          catalog?.unavailableProviders?h('p',null,'Some providers could not be listed. Existing preferences are preserved.'):null,
-          catalog&&!catalog.groups.length?h('p',null,'Harness did not report any available models.'):null,
-          ...roles.map(([role,name])=>{
-            const saved=visible.routes[role];
-            const value=routeValue(saved);
-            const available=catalog?.groups.some(g=>g.id===saved?.provider&&g.models.some(m=>m.id===saved?.model));
-            return h('div',{key:role,className:'suv-pref-row'},
-              h('label',{className:'suv-field'},name+' model',h('select',{className:'suv-control','aria-label':name+' model',value,disabled:busy||catalogBusy||!catalog,onChange:e=>{
-                if(!e.target.value){change('route',{role,route:null});return;}
-                const [provider,model]=JSON.parse(e.target.value);change('route',{role,route:{provider,model}});
-              }},option('','Not assigned'),
-              saved&&!available?option(value,saved.provider+' / '+saved.model+(catalog?' (unavailable)':'')):null,
-              ...(catalog?.groups??[]).map(g=>h('optgroup',{key:g.id,label:g.name},...g.models.map(m=>option(routeValue({provider:g.id,model:m.id}),m.name)))))),
-              saved?button('Clear '+name.toLowerCase(),{disabled:busy,onClick:()=>change('route',{role,route:null})}):null);
-          }));
+        if(!showSettings)return null;
+        const workspaceName=workspaces?.find(workspace=>workspace.id===id)?.title;
+        const fallback=catalog?.defaultRoute;
+        const defaultProvider=catalog?.groups.find(g=>g.id===fallback?.provider);
+        const defaultModel=defaultProvider?.models.find(m=>m.id===fallback?.model);
+        const defaultName=fallback?(defaultProvider?.name??fallback.provider)+' / '+(defaultModel?.name??fallback.model):null;
+        return h('section',{id:'suv-settings',className:'suv-panel suv-stack suv-settings','aria-labelledby':'suv-settings-title',
+          onKeyDown:event=>{if(event.key==='Escape'){event.stopPropagation();closeSettings();}}},
+          h('header',{className:'suv-row suv-split'},h('h2',{id:'suv-settings-title',ref:settingsHeading,tabIndex:-1},'Supervisor settings'),
+            button('Close settings',{onClick:closeSettings})),
+          h('p',{className:'suv-muted suv-settings-scope'},h('strong',null,'Workspace: '),workspaceName??'None selected'),
+          h('div',{className:'suv-next suv-stack'},
+            h('p',null,h('strong',null,'Current Harness default: '),defaultName??(catalogBusy?'Loading…':'Not reported')),
+            h('p',{className:'suv-muted'},'These are saved role preferences. They do not change the default or assign models to linked chats yet. Choose the active model in the Harness chat. Manage providers and credentials in Harness Settings.')),
+          h('div',{className:'suv-row suv-split'},h('h2',null,'Model preferences'),
+            button(catalogBusy?'Loading models…':'Refresh models',{variant:'outline',disabled:catalogBusy,onClick:refreshCatalog})),
+          catalogError?h('p',{role:'alert',className:'suv-error'},catalogError,' You can retry with Refresh models.'):null,
+          catalog?.unavailableProviders?h('p',null,'Some providers couldn’t be listed. Saved preferences are unchanged.'):null,
+          catalog&&!catalog.groups.length?h('p',null,'No models are available. Configure a provider in Harness Settings, then refresh.'):null,
+          !visible?h('p',{role:'status'},'Loading workspace preferences…'):h('div',{className:'suv-stack'},
+            ...roles.map(([role,name,description])=>{
+              const saved=visible.routes[role];
+              const value=routeValue(saved);
+              const available=catalog?.groups.some(g=>g.id===saved?.provider&&g.models.some(m=>m.id===saved?.model));
+              return h('div',{key:role,className:'suv-pref-row'},
+                h('label',{className:'suv-role-meta',htmlFor:'suv-role-'+role},h('strong',null,name),h('span',{className:'suv-muted'},description)),
+                h('select',{id:'suv-role-'+role,className:'suv-control','aria-label':name+' model',value,disabled:busy||catalogBusy||!catalog,onChange:e=>{
+                  if(!e.target.value){change('route',{role,route:null});return;}
+                  const [provider,model]=JSON.parse(e.target.value);change('route',{role,route:{provider,model}});
+                }},option('','Not assigned'),
+                  saved&&!available?option(value,saved.provider+' / '+saved.model+(catalog?' (unavailable)':'')):null,
+                  ...(catalog?.groups??[]).map(g=>h('optgroup',{key:g.id,label:g.name},...g.models.map(m=>option(routeValue({provider:g.id,model:m.id}),m.name))))),
+                saved?button('Clear '+name.toLowerCase(),{disabled:busy,onClick:()=>change('route',{role,route:null})}):null);
+            })),
+          h('p',{className:'suv-muted'},'Changes save to this workspace as you make them.'));
       }
       return h('main',{className:'suv'},
         h('style',null,css),
         h('div',{className:'suv-inner'},
           h('header',{className:'suv-stack'},
-            h('div',{className:'suv-header'},h('h1',null,'Supervisor'),h('span',{className:'suv-pill'},'Manual tracking')),
+            h('div',{className:'suv-header'},h('h1',null,'Supervisor'),
+              h('div',{className:'suv-row'},h('span',{className:'suv-pill'},'Manual tracking'),
+                button('Settings',{ref:settingsTrigger,variant:'outline',disabled:!id,'aria-controls':showSettings?'suv-settings':undefined,
+                  'aria-expanded':showSettings,onClick:()=>{
+                    if(showSettings){closeSettings();return;}
+                    setShowSettings(true);if(!catalog)void refreshCatalog();
+                  }}))),
             h('p',{className:'suv-muted'},'Track task progress here. Open a chat draft when you’re ready to work with an agent.'),
             h('div',{className:'suv-row'},
               h('label',{className:'suv-field'},'Workspace',h('select',{className:'suv-control','aria-label':'Workspace',value:id,onChange:select,disabled:!workspaces?.length},
@@ -401,15 +444,15 @@ window.__ModuleLoader__.load({
           h('div',{role:'status','aria-live':'polite',className:'suv-status'},notice),
           workspaces?.length===0?h('p',null,'Add a workspace in the Harness sidebar to get started.'):null,
           id&&!visible&&!error?h('p',{role:'status'},'Loading tasks…'):null,
+          settings(),
           board(),
           id?h('details',{className:'suv-panel'},
-            h('summary',null,'Models and activity'),
+            h('summary',null,'Activity and refresh'),
             h('div',{className:'suv-stack'},
               h('div',{className:'suv-row'},
-                button('Model settings',{'aria-pressed':tab==='settings',onClick:()=>setTab(tab==='settings'?'board':'settings')}),
-                button('Harness activity',{'aria-pressed':tab==='activity',onClick:()=>setTab(tab==='activity'?'board':'activity')}),
+                button('Harness activity',{'aria-pressed':showActivity,onClick:()=>setShowActivity(!showActivity)}),
                 button('Refresh board',{disabled:busy,onClick:()=>{setError('');setGeneration(generation+1);}})),
-              tab==='settings'?settings():tab==='activity'?activityPanel():null)):null));
+              showActivity?activityPanel():null)):null));
     }
 
     function apply(ctx){

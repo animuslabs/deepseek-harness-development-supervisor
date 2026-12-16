@@ -2,7 +2,7 @@
 
 Development Supervisor is a native Harness Web plugin for tracking work and preparing workspace-specific model assignments. Automated planning, dispatch and verification are future milestones.
 
-**Status: Supervisor 0.4.0 for Harness Web.** The workspace dashboard tracks manual work and shows live activity for explicitly linked Harness chats. It can stop a linked chat’s active turn after confirmation. The user still sends the prompt in Harness; automated dispatch, independent verification, subscriptions and Electron Desktop are not qualified.
+**Status: Supervisor 0.4.1 for Harness Web.** The workspace dashboard tracks manual work and shows live activity for explicitly linked Harness chats. It can stop a linked chat’s active turn after confirmation. The user still sends the prompt in Harness; automated dispatch, independent verification, subscriptions and Electron Desktop are not qualified.
 
 ## Start here
 - [Engineering specification v2](DEVELOPMENT-PLAN.md)
@@ -27,8 +27,8 @@ Open **Supervisor** in the Harness Web sidebar and select a registered workspace
 - **Start tracking → Pause tracking → Resume tracking:** update the task’s board status. These controls do not operate an agent. Use **Details** to edit the brief and progress notes, mark it done, or delete it. Deletion requires confirmation and is refused during active work or if another task depends on it.
 - **Open chat draft:** create one dedicated, linked Harness chat in the selected workspace. The saved brief opens unsent. Review it, choose a model in Harness if needed, and send it yourself. **Open linked chat** returns to the same conversation without appending another brief.
 - **Stop agent turn:** when the dashboard detects an active turn in that exact task chat, open its details and confirm **Stop current turn**. This requests native Harness cancellation; it does not undo work, touch other chats, or stop queued work. To continue, reopen the linked chat and send a follow-up.
-- Under **Models and activity → Model settings**, load the live Harness model catalog, and save Controller, Developer, Reviewer, and Verifier preferences for this workspace. Saving is configuration only: no model is started and the Harness default is unchanged.
-- Under **Models and activity → Harness activity**, check reported agent turns, subagents, jobs and schedules in the selected workspace. These are native Harness signals, not Supervisor-owned runs. The snapshot reports how many sessions it checked.
+- Open **Supervisor → Settings**. The card shows the current workspace, the read-only Harness default, and model preferences for Controller, Developer, Reviewer, and Verifier. Choices save immediately for this workspace. They do not route linked chats yet; choose the active model in the linked Harness chat. Use Harness Settings to configure providers or credentials.
+- Under **Activity and refresh → Harness activity**, check reported agent turns, subagents, jobs and schedules in the selected workspace. These are native Harness signals, not Supervisor-owned runs. The snapshot reports how many sessions it checked.
 
 The same board is available in chat. Open a chat in a registered workspace and use:
 
@@ -37,7 +37,7 @@ The same board is available in chat. Open a chat in a registered workspace and u
 - `/supervisor add review after:design Review the design` adds a dependency.
 - `/supervisor done design` records manual completion. It does not claim verification.
 
-The board is scoped to the owning Harness workspace and survives host restart. The command does not create agent turns, make provider calls, handle credentials or execute shell commands. The 0.4.0 package keeps the same storage schema and existing boards in the same profile. Older records open with empty detail fields. Test upgrades first in a disposable profile. See [Web panel evidence](docs/evidence/web-panel.md) and [0.4.0 dashboard and linked-chat checks](docs/evidence/web-dashboard.md) for what was exercised.
+The board is scoped to the owning Harness workspace and survives host restart. The command does not create agent turns, make provider calls, handle credentials or execute shell commands. The 0.4.1 package keeps the same storage schema and existing boards in the same profile. Older records open with empty detail fields. Test upgrades first in a disposable profile. See [Web panel evidence](docs/evidence/web-panel.md) and [0.4.0 dashboard and linked-chat checks](docs/evidence/web-dashboard.md). See the [0.4.1 settings check](docs/evidence/web-settings.md) for workspace and keyboard coverage for what was exercised.
 
 ### Complex goals
 
